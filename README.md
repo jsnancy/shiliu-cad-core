@@ -1,19 +1,36 @@
 # shiliu-cad-core
 
-十六 CAD 核心：一个基于 [NSGo](https://github.com/nsgo-dev/nsgo)（Go + WebAssembly）的 **DWG 预览与编辑组件**，可以直接嵌进任意 Web 页面。
+An embeddable **DWG preview & editing** component. DWG parsing and raster rendering are compiled to WebAssembly with [NSGo](https://github.com/nsgo-dev/nsgo), so any web page can mount a real CAD view — no CAD server, no desktop install.
 
-- 纯 Go 解析 DWG（R9–R2018，零 cgo），不依赖任何 CAD 服务端
-- 自研软件光栅器：抗锯齿、填充、虚线、线宽、深浅主题
-- 交互：滚轮缩放、拖动平移、单击拾取、删除/撤销、适配窗口、导出 PNG
-- 性能：267 万线段的复杂图纸全图光栅约 13ms（原生）/ 40ms（wasm）
+English · [简体中文](https://github.com/jsnancy/shiliu-cad-core/blob/main/README.zh.md)
 
-## 安装
+- **DWG in the browser** — pure-Go parser for R9–R2018 (zero cgo), running entirely in the page
+- **Own software rasterizer** — anti-aliasing, solid fills, dashed linetypes, real line weights, dark and light themes
+- **Interaction ready** — wheel zoom, drag pan, click-to-pick, delete / undo, fit to window, PNG export
+- **Fast** — the bundled 1.5M-segment drawing rasterizes in ~26 ms in WebAssembly at a 1440×940 viewport
+- **Tiny API** — `mountCAD(el, options?)` mounts the viewer and returns a handle; `probe(base?)` reports whether the dist is deployed
+- **Self-contained dist** — `dist/` is a complete NSGo web build (`nsgo.json`, wasm, loader, CSS) and can be served from any static server
+- **Platforms** — Web (WebAssembly) is verified today; NSGo also targets macOS / Windows / Linux / iOS / Android
+
+## Screenshots
+
+| Dark theme | Light theme |
+| --- | --- |
+| ![CAD viewer, dark theme](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/main-dark.png) | ![CAD viewer, light theme](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/main-light.png) |
+
+| Pick a segment (orange highlight ring) | Zoomed detail (line weights, fills, anti-aliasing) |
+| --- | --- |
+| ![Segment picked in the drawing](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/pick-dark.png) | ![Zoomed CAD detail](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/zoom-dark.png) |
+
+Screenshots use the bundled sample (`AC-02-D_t8.dwg`: 2,983 entities · 1,514,724 segments · 1,354 layers).
+
+## Install
 
 ```bash
 npm i shiliu-cad-core
 ```
 
-## 用法
+## Usage
 
 ```html
 <div id="cad" style="width:100%;height:560px"></div>
@@ -21,24 +38,24 @@ npm i shiliu-cad-core
   import { mountCAD } from "shiliu-cad-core";
 
   const handle = await mountCAD(document.getElementById("cad"), {
-    // 可选：把 dist 部署到 CDN 或子路径时指定
+    // Optional: point at a CDN or a sub-path that serves dist/
     // base: "/static/shiliu-cad/",
   });
 </script>
 ```
 
-宿主容器必须有确定的宽高（组件按容器尺寸自适应，并跟随窗口缩放重绘）。
+The host element needs a definite width and height; the component follows the container size and redraws when the window resizes.
 
 ### API
 
-| 导出 | 说明 |
-|---|---|
-| `mountCAD(el, options?)` | 挂载组件。`options.base` 指定 dist 目录 URL；`options.config` 覆盖 nsgo.json 字段。返回 `{ dispose? }`。 |
-| `probe(base?)` | 只读探测 dist 是否就位，返回 `{ ok, version, wasm, wasmSize }`。 |
+| Export | Description |
+| --- | --- |
+| `mountCAD(el, options?)` | Mounts the viewer into `el`. `options.base` is the URL of the dist directory (defaults to the packaged `dist/`); `options.config` overrides `nsgo.json` fields. Resolves to `{ dispose? }`. |
+| `probe(base?)` | Read-only check of the dist directory. Resolves to `{ ok, version, wasm, wasmSize }` (or `{ ok: false, status/error }`). |
 
-### 直接引用产物
+### Serving `dist/` yourself
 
-`shiliu-cad-core/dist/` 是完整的 NSGo Web 产物（`nsgo.json`、wasm、loader、样式）。不想走 npm 时，把整个 `dist/` 拷到静态目录，按 `mount(el, baseURL, { config })` 的方式手动加载：
+`dist/` is the complete NSGo web build. If you don't want npm resolution, copy the whole folder to a static directory and mount it manually:
 
 ```js
 const base = new URL("/static/shiliu-cad/", location.href);
@@ -47,45 +64,47 @@ const { mount } = await import(new URL(config.loader, base).href);
 await mount(document.getElementById("cad"), base.href, { config });
 ```
 
-## 平台支持
+`dist/index.html` is a ready-made demo page when the folder is served over HTTP.
 
-| 平台 | 状态 |
-|---|---|
-| Web（wasm） | ✅ 已实现并验证 |
-| macOS / Windows / Linux | ⏳ NSGo 支持这些 target，本组件只用 `Canvas`/`ImageSource`/指针事件等跨平台 API，但尚未逐一构建验证 |
-| iOS / Android / HarmonyOS | ⏳ 同上，需要各自工具链与真机验证 |
+## Platform support
 
-## 构建（从源码）
+| Platform | Status |
+| --- | --- |
+| Web (WebAssembly) | ✅ Implemented and verified |
+| macOS / Windows / Linux | ⏳ NSGo supports these targets and the component uses only cross-platform APIs (`Canvas`, `ImageSource`, pointer events), but no per-platform build has been verified yet |
+| iOS / Android / HarmonyOS | ⏳ Same as above; each target needs its own toolchain and on-device verification |
 
-组件源码在 [十六 CAD 仓库](https://github.com/jsnancy/shiliu-cad-core) 的 `cad/` 目录，需要 Go 1.27+ 与 `nsgo` 工具：
+## Build from source
+
+The component is the `cad/` NSGo project that produces this `dist/` (kept with the 十六 CAD project; only the built dist is published here). It needs Go 1.27+ and the `nsgo` tool:
 
 ```bash
-cd cad
-go tool nsgo build -target web   # 产出 dist/CAD-*-web/
+go tool nsgo build -target web   # writes dist/CAD-*-web/
 ```
 
-## 限制
+Copy `dist/CAD-*-web/` over this package's `dist/` to update the published bundle.
 
-- 当前版本只保证 **Web** 可嵌入；其他平台待验证。
-- 内嵌了 5 个演示 DWG（约 9MB），因此 wasm 体积偏大；后续会改成运行时加载外部文件。
-- 编辑能力目前是「选中断线 + 删除 + 撤销」；移动/复制/旋转、自定义图形与文字等 API 在后续版本提供。
+## Limits
 
-## 许可
+- Only **Web** is verified in this release.
+- The demo build embeds one 6.2 MB sample DWG, so the wasm bundle is ~27 MB (11 MB gzip / 8 MB brotli); loading external drawings at runtime is planned.
+- Editing currently covers pick + delete + undo. Move / copy / rotate, custom shapes and text APIs come in later versions.
 
-Apache-2.0。DWG 解析基于 [go-cad](https://github.com/unitedrhino/go-cad)（Apache-2.0），UI 引擎为 [NSGo](https://github.com/nsgo-dev/nsgo)（Apache-2.0）。
+## License
 
-## 本地开发
+Apache-2.0. DWG parsing is based on [go-cad](https://github.com/unitedrhino/go-cad) (Apache-2.0); the UI engine is [NSGo](https://github.com/nsgo-dev/nsgo) (Apache-2.0).
+
+## Development
 
 ```bash
-git clone <repo> && cd shiliu-cad-core
-npm pack --dry-run     # 看包内容
+git clone https://github.com/jsnancy/shiliu-cad-core.git && cd shiliu-cad-core
+npm pack --dry-run      # inspect package contents
 npm publish --access public
 ```
 
-组件源码在 `../cad`（NSGo 工程）：改完 `go tool nsgo build -target web`，
-把 `dist/CAD-*-web/` 同步进本包的 `dist/` 即可。
+## Version history
 
-## 版本
-
-- `0.1.1` — 支持 URL 参数 `?doc=N` 指定默认图纸；线宽按背景分档；浅色主题细线
-- `0.1.0` — 首个可用版本：DWG 解析、光栅渲染、缩放平移、拾取、删除撤销、主题、导出
+- `0.1.3` — English + Chinese README with screenshots; docs refreshed against the current build
+- `0.1.2` — the demo embeds a single public sample drawing; dist rebuilt from source
+- `0.1.1` — `?doc=N` URL parameter picks the default drawing; line weights scale with the background; thinner lines on the light theme
+- `0.1.0` — first release: DWG parsing, raster rendering, zoom / pan, pick, delete / undo, themes, PNG export

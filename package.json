@@ -1,7 +1,7 @@
 {
   "name": "shiliu-cad-core",
-  "version": "0.1.2",
-  "description": "Embeddable CAD viewer core: DWG/DXF parsing and rendering compiled to WebAssembly with NSGo. Mount it into any container and get zoom, pan, pick, delete, undo, theme switching and PNG export.",
+  "version": "0.1.3",
+  "description": "Embeddable CAD viewer core: DWG parsing and raster rendering compiled to WebAssembly with NSGo. Mount it into any container and get zoom, pan, pick, delete, undo, theme switching and PNG export.",
   "type": "module",
   "main": "./index.js",
   "module": "./index.js",
@@ -9,12 +9,12 @@
     ".": "./index.js",
     "./dist/*": "./dist/*"
   },
-  "files": ["index.js", "dist", "README.md", "LICENSE"],
-  "keywords": ["cad", "dwg", "dxf", "wasm", "webassembly", "nsgo", "viewer", "editor", "shiliu"],
+  "files": ["index.js", "dist", "assets", "README.md", "README.zh.md", "LICENSE"],
+  "keywords": ["cad", "dwg", "wasm", "webassembly", "nsgo", "viewer", "editor", "shiliu"],
   "license": "Apache-2.0",
   "author": "jsnancy",
   "homepage": "https://github.com/jsnancy/shiliu-cad-core#readme",
   "repository": { "type": "git", "url": "git+https://github.com/jsnancy/shiliu-cad-core.git" },
-  "bugs": { "url": "https://github.com/jsnancy/dsh-shiliu-cad-preview/issues" },
+  "bugs": { "url": "https://github.com/jsnancy/shiliu-cad-core/issues" },
   "engines": { "node": ">=18" }
 }
