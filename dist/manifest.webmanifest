@@ -1,0 +1,7 @@
+{
+  "id": "dev.oneo.nsgocad",
+  "name": "CAD",
+  "short_name": "CAD",
+  "start_url": ".",
+  "display": "standalone"
+}
