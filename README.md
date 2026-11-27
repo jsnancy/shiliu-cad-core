@@ -2,7 +2,7 @@
 
 An embeddable **DWG preview & editing** component. DWG parsing and raster rendering are compiled to WebAssembly with [NSGo](https://github.com/nsgo-dev/nsgo), so any web page can mount a real CAD view — no CAD server, no desktop install.
 
-English · [简体中文](https://github.com/jsnancy/shiliu-cad-core/blob/main/README.zh.md)
+English · [简体中文](https://github.com/jsnancy/shiliu-cad-core/blob/main/README_zh.md)
 
 - **DWG in the browser** — pure-Go parser for R9–R2018 (zero cgo), running entirely in the page
 - **Own software rasterizer** — anti-aliasing, solid fills, dashed linetypes, real line weights, dark and light themes
@@ -104,6 +104,7 @@ npm publish --access public
 
 ## Version history
 
+- `0.1.4` — Chinese guide renamed to `README_zh.md`, so the npm page shows the English README
 - `0.1.3` — English + Chinese README with screenshots; docs refreshed against the current build
 - `0.1.2` — the demo embeds a single public sample drawing; dist rebuilt from source
 - `0.1.1` — `?doc=N` URL parameter picks the default drawing; line weights scale with the background; thinner lines on the light theme
