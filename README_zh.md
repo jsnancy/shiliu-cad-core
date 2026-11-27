@@ -66,6 +66,22 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 `dist/index.html` 是一份现成的演示页，目录起静态服务后直接打开即可。
 
+### 加载自己的图纸（运行时）
+
+组件启动时会读取宿主页面上的两个全局变量（应用跑在同源 iframe 里，读不到自己的全局时会回退到 `parent`）：
+
+```js
+// 图纸字节：name 用于工具栏标题，data 是 Uint8Array / ArrayBuffer / Buffer
+globalThis.__shiliuCadDWG = { name: "floor-plan.dwg", data: bytes };
+// 初始外观：'dark' 或 'light'，不设则按浅色启动
+globalThis.__shiliuCadTheme = "dark";
+
+const { mount } = await import(new URL(config.loader, base).href);
+await mount(document.getElementById("cad"), base.href, { config });
+```
+
+图纸解析全部在本机完成，字节不会离开这个页面。
+
 ## 平台支持
 
 | 平台 | 状态 |
@@ -87,7 +103,7 @@ go tool nsgo build -target web   # 产出 dist/CAD-*-web/
 ## 限制
 
 - 当前版本只保证 **Web** 可嵌入。
-- 演示构建内嵌一张 6.2 MB 的示例 DWG，因此 wasm 约 27 MB（gzip 11 MB / brotli 8 MB）；运行时加载外部图纸在后续版本提供。
+- 演示构建内嵌一张 6.2 MB 的示例 DWG，因此 wasm 约 27 MB（gzip 11 MB / brotli 8 MB）；外部图纸通过上面的全局变量在运行时注入，不再需要重新编译。
 - 编辑能力目前是「选中断线 + 删除 + 撤销」；移动 / 复制 / 旋转、自定义图形与文字等 API 在后续版本提供。
 
 ## 许可
@@ -104,6 +120,7 @@ npm publish --access public
 
 ## 版本
 
+- `0.1.5` — 支持运行时加载外部图纸（`__shiliuCadDWG`）、初始外观由宿主指定（`__shiliuCadTheme`）；工具栏与状态栏改为嵌入面板同款的歸藏 Swiss 风
 - `0.1.4` — 中文文档改名为 `README_zh.md`，让 npm 页面默认显示英文主文档
 - `0.1.3` — README 改为中英双语并加入截图；文档按当前构建更新
 - `0.1.2` — 内置示例改为单一的公开示例图纸；dist 由源码重新构建

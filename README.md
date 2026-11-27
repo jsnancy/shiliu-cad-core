@@ -66,6 +66,23 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 `dist/index.html` is a ready-made demo page when the folder is served over HTTP.
 
+### Load your own drawing at runtime
+
+The component reads two globals on the host page when it starts (it runs in a
+same-origin iframe and falls back to `parent` when the value is not on its own window):
+
+```js
+// Drawing bytes: name is used as the toolbar title, data is a Uint8Array / ArrayBuffer
+globalThis.__shiliuCadDWG = { name: "floor-plan.dwg", data: bytes };
+// Initial appearance: 'dark' or 'light'; defaults to light when unset
+globalThis.__shiliuCadTheme = "dark";
+
+const { mount } = await import(new URL(config.loader, base).href);
+await mount(document.getElementById("cad"), base.href, { config });
+```
+
+Parsing happens on this machine; the bytes never leave the page.
+
 ## Platform support
 
 | Platform | Status |
@@ -87,7 +104,7 @@ Copy `dist/CAD-*-web/` over this package's `dist/` to update the published bundl
 ## Limits
 
 - Only **Web** is verified in this release.
-- The demo build embeds one 6.2 MB sample DWG, so the wasm bundle is ~27 MB (11 MB gzip / 8 MB brotli); loading external drawings at runtime is planned.
+- The demo build embeds one 6.2 MB sample DWG, so the wasm bundle is ~27 MB (11 MB gzip / 8 MB brotli); external drawings are injected at runtime through the globals above, so no rebuild is needed.
 - Editing currently covers pick + delete + undo. Move / copy / rotate, custom shapes and text APIs come in later versions.
 
 ## License
@@ -104,6 +121,7 @@ npm publish --access public
 
 ## Version history
 
+- `0.1.5` — drawings can be loaded at runtime (`__shiliuCadDWG`); initial theme comes from the host (`__shiliuCadTheme`); toolbar and status bar restyled to match the Guizang Swiss look of the embedding panel
 - `0.1.4` — Chinese guide renamed to `README_zh.md`, so the npm page shows the English README
 - `0.1.3` — English + Chinese README with screenshots; docs refreshed against the current build
 - `0.1.2` — the demo embeds a single public sample drawing; dist rebuilt from source

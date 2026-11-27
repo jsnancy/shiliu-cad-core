@@ -1,6 +1,6 @@
 {
   "name": "shiliu-cad-core",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Embeddable CAD viewer core: DWG parsing and raster rendering compiled to WebAssembly with NSGo. Mount it into any container and get zoom, pan, pick, delete, undo, theme switching and PNG export.",
   "type": "module",
   "main": "./index.js",

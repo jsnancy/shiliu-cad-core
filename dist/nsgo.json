@@ -1,8 +1,8 @@
 {
   "version": "0.1.0",
   "release": true,
-  "wasm": "app.f4fd9068cb.wasm",
-  "wasmSize": 26992992,
+  "wasm": "app.61f52ae052.wasm",
+  "wasmSize": 26996431,
   "exec": "wasm_exec.0c949f4996.js",
   "loader": "nsgo.7172b2de4c.js",
   "resources": {
