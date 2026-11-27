@@ -1,8 +1,8 @@
 # shiliu-cad-core
 
-An embeddable **DWG preview & editing** component. DWG parsing and raster rendering are
-compiled to WebAssembly with [NSGo](https://github.com/nsgo-dev/nsgo), so any page can
-mount a real CAD view — no CAD server, no desktop install.
+An embeddable **DWG preview & editing** component. DWG parsing and raster rendering run
+as WebAssembly inside the page, so any page can mount a real CAD view — no CAD server,
+no desktop install.
 
 English · [简体中文](README_zh.md)
 
@@ -11,7 +11,7 @@ English · [简体中文](README_zh.md)
 - **Interaction ready** — wheel zoom, drag pan, click-to-pick, delete / undo, fit, PNG export
 - **Fast** — the bundled 1.5M-segment drawing rasterizes in ~26 ms at a 1440×940 viewport
 - **Tiny API** — `mountCAD(el, options?)` mounts the viewer; `probe(base?)` checks the dist
-- **Self-contained dist** — `dist/` is a complete NSGo web build, servable from any static host
+- **Self-contained dist** — `dist/` is a complete web build, servable from any static host
 - **Your own drawings** — hand the component bytes at startup, no rebuild needed
 
 ## Screenshots
@@ -71,7 +71,7 @@ Parsing happens on this machine; the bytes never leave the page.
 
 ### Serving `dist/` yourself
 
-`dist/` is the complete NSGo web build. Copy the folder to a static directory and mount
+`dist/` is the complete web build. Copy the folder to a static directory and mount
 it manually:
 
 ```js
@@ -83,21 +83,9 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 `dist/index.html` is a ready-made demo page when the folder is served over HTTP.
 
-## Build from source
-
-The component is the `cad/` NSGo project that produces this `dist/`. It needs Go 1.27+
-and the `nsgo` tool:
-
-```bash
-go tool nsgo build -target web   # writes dist/CAD-*-web/
-```
-
-Copy `dist/CAD-*-web/` over this package's `dist/` to update the published bundle.
-
 ## Limits
 
-- Web (WebAssembly) is the only verified target; NSGo also targets macOS / Windows /
-  Linux / iOS / Android, but those builds are not verified yet.
+- Web (WebAssembly) is the only supported target for now.
 - The demo embeds one 6.2 MB sample DWG, so the wasm is ~27 MB (11 MB gzip / 8 MB
   brotli). External drawings are injected at runtime, so no rebuild is needed for them.
 - Editing covers pick + delete + undo; move / copy / rotate and drawing APIs come later.
@@ -109,6 +97,8 @@ Apache-2.0. DWG parsing is based on [go-cad](https://github.com/unitedrhino/go-c
 
 ## Version history
 
+- `0.1.7` — removed notes that described other repositories (source build, multi-platform targets); dist unchanged
+- `0.1.6` — README trimmed and screenshots refreshed; dist matches 0.1.5
 - `0.1.5` — drawings can be loaded at runtime (`__shiliuCadDWG`); initial theme from the host (`__shiliuCadTheme`); toolbar and status bar restyled to the Guizang Swiss look
 - `0.1.4` — Chinese docs moved to `README_zh.md` so npm shows the English README
 - `0.1.3` — bilingual README with screenshots; docs refreshed against the build

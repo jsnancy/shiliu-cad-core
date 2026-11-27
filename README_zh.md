@@ -1,8 +1,8 @@
 # shiliu-cad-core（十六 CAD 核心）
 
-一个可以直接嵌进任意 Web 页面的 **DWG 预览与编辑组件**。DWG 解析与光栅渲染用
-[NSGo](https://github.com/nsgo-dev/nsgo) 编译成 WebAssembly，页面里就能挂起真正的
-CAD 视图——不需要 CAD 服务端，也不需要装桌面软件。
+一个可以直接嵌进任意 Web 页面的 **DWG 预览与编辑组件**。DWG 解析与光栅渲染在
+页面里以 WebAssembly 运行，能挂起真正的 CAD 视图——不需要 CAD 服务端，也不需要装
+桌面软件。
 
 [English](README.md) · 简体中文
 
@@ -11,7 +11,7 @@ CAD 视图——不需要 CAD 服务端，也不需要装桌面软件。
 - **交互开箱即用** —— 滚轮缩放、拖动平移、单击拾取、删除 / 撤销、适应窗口、导出 PNG
 - **快** —— 内置示例（151 万线段）在 WebAssembly 下按 1440×940 视口光栅约 26 ms
 - **API 很小** —— `mountCAD(el, options?)` 挂载并返回句柄；`probe(base?)` 探测 dist
-- **产物自包含** —— `dist/` 是一份完整的 NSGo Web 构建，放到任意静态服务器即可运行
+- **产物自包含** —— `dist/` 是一份完整的 Web 构建，放到任意静态服务器即可运行
 - **自己的图纸** —— 启动时把字节交给组件即可，不需要重新构建
 
 ## 界面
@@ -70,7 +70,7 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 ### 直接引用产物
 
-`dist/` 是完整的 NSGo Web 产物。不想走 npm 解析时，把整个目录拷到静态目录，按
+`dist/` 是完整的 Web 产物。不想走 npm 解析时，把整个目录拷到静态目录，按
 `mount(el, baseURL, { config })` 的方式手动加载：
 
 ```js
@@ -82,20 +82,9 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 `dist/index.html` 是一份现成的演示页，目录起静态服务后直接打开即可。
 
-## 构建（从源码）
-
-组件源码是产生这份 `dist/` 的 `cad/` NSGo 工程。需要 Go 1.27+ 与 `nsgo` 工具：
-
-```bash
-go tool nsgo build -target web   # 产出 dist/CAD-*-web/
-```
-
-把 `dist/CAD-*-web/` 同步进本包的 `dist/`，即可更新发布产物。
-
 ## 限制
 
-- 目前只保证 **Web**（WebAssembly）可嵌入；NSGo 也支持 macOS / Windows / Linux /
-  iOS / Android，但这些平台尚未构建验证。
+- 目前只保证 **Web**（WebAssembly）可嵌入。
 - 演示构建内嵌一张 6.2 MB 的示例 DWG，因此 wasm 约 27 MB（gzip 11 MB / brotli 8 MB）；
   外部图纸通过上面的全局变量在运行时注入，不需要重新编译。
 - 编辑能力目前是「选中断线 + 删除 + 撤销」；移动 / 复制 / 旋转等 API 在后续版本提供。
@@ -107,6 +96,8 @@ UI 引擎为 [NSGo](https://github.com/nsgo-dev/nsgo)（Apache-2.0）。
 
 ## 版本
 
+- `0.1.7` — 删除描述其他仓库的段落（源码构建、多平台目标）；dist 不变
+- `0.1.6` — README 精简、截图刷新；dist 与 0.1.5 相同
 - `0.1.5` — 支持运行时加载外部图纸（`__shiliuCadDWG`）、初始外观由宿主指定（`__shiliuCadTheme`）；工具栏与状态栏改为歸藏 Swiss 风
 - `0.1.4` — 中文文档改名为 `README_zh.md`，npm 页面默认显示英文主文档
 - `0.1.3` — README 改为中英双语并加入截图
