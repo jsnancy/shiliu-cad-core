@@ -4,7 +4,7 @@ An embeddable **DWG / DXF viewer** whose parser and renderer are written in Rust
 compiled to WebAssembly. Everything runs inside the page: no CAD server, no desktop
 install, no native runtime.
 
-English · [简体中文](README_zh.md)
+English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [العربية](README.ar.md)
 
 ## Screenshots
 
@@ -103,8 +103,7 @@ Parsing happens on this machine; the bytes never leave the page. Without
 | `parse-worker.js` | module worker for decode / expand / chunk |
 | `sample.dwg` | built-in sample drawing (6.2 MB), opened when no bytes are injected |
 
-Serve it from any static host; `mountCAD` only needs the dist URL. The manifest was named
-`nsgo.json` before 0.2.5 (after the retired NSGo engine); the fields are unchanged. The unpacked dist is
+Serve it from any static host; `mountCAD` only needs the dist URL. The unpacked dist is
 about 10 MB (3.6 MB wasm, 6.2 MB sample, ~180 KB of JS); a self-hosted copy can drop
 `sample.dwg` when every mount injects its own bytes.
 

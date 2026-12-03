@@ -3,7 +3,7 @@
 可嵌入的 **DWG / DXF 看图组件**：解析与渲染都由 Rust 编写并编译成 WebAssembly，全部在
 页面内完成——不需要 CAD 服务端，不需要桌面安装，也不依赖任何原生运行时。
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [العربية](README.ar.md)
 
 ## 截图
 
@@ -98,8 +98,7 @@ await mount(document.getElementById("cad"), base.href, { config });
 | `parse-worker.js` | 解码 / 展开 / 分块的 module worker |
 | `sample.dwg` | 内置示例图纸（6.2 MB），没有图纸字节时打开它 |
 
-部署到任意静态站点即可，`mountCAD` 只需要 dist 的 URL。0.2.5 之前的清单文件叫 `nsgo.json`
-（沿用已退役的 NSGo 引擎命名），字段完全一致。解包后约 10 MB（wasm 3.6 MB、
+部署到任意静态站点即可，`mountCAD` 只需要 dist 的 URL。解包后约 10 MB（wasm 3.6 MB、
 示例 6.2 MB、JS 约 180 KB）；自建部署如果每次挂载都自带字节，可以把 `sample.dwg` 去掉。
 
 ## 限制
