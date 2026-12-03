@@ -1,106 +1,114 @@
-# shiliu-cad-core（十六 CAD 核心）
+# shiliu-cad-core
 
-一个可以直接嵌进任意 Web 页面的 **DWG 预览与编辑组件**。DWG 解析与光栅渲染在
-页面里以 WebAssembly 运行，能挂起真正的 CAD 视图——不需要 CAD 服务端，也不需要装
-桌面软件。
+可嵌入的 **DWG / DXF 看图组件**：解析与渲染都由 Rust 编写并编译成 WebAssembly，全部在
+页面内完成——不需要 CAD 服务端，不需要桌面安装，也不依赖任何原生运行时。
 
 [English](README.md) · 简体中文
 
-- **纯浏览器解析 DWG** —— 纯 Go 实现的 R9–R2018 解析器（零 cgo），解析全在页面里完成
-- **自研软件光栅器** —— 抗锯齿、实心填充、虚线、真实线宽，深色 / 浅色两套主题
-- **交互开箱即用** —— 滚轮缩放、拖动平移、单击拾取、删除 / 撤销、适应窗口、导出 PNG
-- **快** —— 内置示例（151 万线段）在 WebAssembly 下按 1440×940 视口光栅约 26 ms
-- **API 很小** —— `mountCAD(el, options?)` 挂载并返回句柄；`probe(base?)` 探测 dist
-- **产物自包含** —— `dist/` 是一份完整的 Web 构建，放到任意静态服务器即可运行
-- **自己的图纸** —— 启动时把字节交给组件即可，不需要重新构建
+## 截图
 
-## 界面
-
-| 深色主题 | 浅色主题 |
+| 深色 | 浅色 |
 | --- | --- |
-| ![CAD 视图，深色主题](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/main-dark.png) | ![CAD 视图，浅色主题](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/main-light.png) |
+| ![CAD 看图组件，深色主题](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/main-dark.png) | ![CAD 看图组件，浅色主题](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/main-light.png) |
 
-截图来自内置示例（`AC-02-D_t8.dwg`：2,983 实体 · 1,514,724 线段 · 1,354 图层）。
+两张截图都是包内自带的示例图纸 `AC-02-D_t8.dwg`：343.1 万段 · 1,902 段文字 · 2,261 处
+填充，由组件本体在 1200×760 视口里打开。
 
-## 安装
+![放大到户型平面，一段被选中并叠加 Alt 测量](https://raw.githubusercontent.com/jsnancy/shiliu-cad-core/main/assets/shots/detail.png)
 
-```bash
-npm i shiliu-cad-core
-```
+放大到户型平面：单击选中的那一段被高亮，`Alt`/`Option` 单击两次后标出距离与方位角，
+`Esc` 一并清除。
+
+## 能力
+
+- **浏览器里的 Rust 解析器**——DWG（R2004 / R2010 容器）与 ASCII DXF，实体、图层色、
+  线型、线宽、文字都在页面内解码
+- **GPU 渲染**——wgpu（WebGPU 为主，WebGL2 兜底），24 字节实例化线段、解析式图案填充、
+  Canvas2D 文字层
+- **Worker 解析**——解码 / 展开 / 分块在 module worker 里完成，主线程只做上传与渲染，
+  大图打开期间页面保持可交互
+- **分块场景**——`.cads` v3 把图纸切成 64×64 的块，平移缩放只做逐块剔除，不再整页重画
+- **拾取与测量**——单击选中线段并高亮（Shift/Cmd 累加，最多 64 段）；`Alt`/`Option`
+  单击两次读出距离与方位角；`Esc` 清空
+- **小体积**——wasm 约 3.6 MB（gzip 约 1.1 MB）；Apple M5 上 500 万段的图纸
+  1440×940 一帧约 14 ms
+- **极简 API**——`mountCAD(el, options?)` 挂载，`probe(base?)` 读取 dist 清单
+
+## 性能（M5 / Metal，1440×940，真实图纸）
+
+| 图纸 | 段 | 文字 | 填充 | 帧时间 | wasm 堆峰值 |
+| --- | --- | --- | --- | --- | --- |
+| AC-02-D_t8.dwg（6.2 MB） | 3,431,058 | 1,902 | 2,261 | 9.6 ms | 98 MB |
+| AC-02-ES_t8.dwg（1.3 MB） | 5,009,197 | 6,531 | 790 | 14.3 ms | 124 MB |
+
+帧时间是该视口下单帧渲染耗时。打开 AC-02-D 时约 30 ms 花在 worker 里的解码上，主线程
+不承担整段加载，场景稳定在约 98 MB 的 wasm 堆。
 
 ## 用法
 
-```html
-<div id="cad" style="width:100%;height:560px"></div>
-<script type="module">
-  import { mountCAD } from "shiliu-cad-core";
+```js
+import { mountCAD } from "shiliu-cad-core";
 
-  const handle = await mountCAD(document.getElementById("cad"), {
-    // 可选：把 dist 部署到 CDN 或子路径时指定
-    // base: "/static/shiliu-cad/",
-  });
-</script>
+const handle = await mountCAD(document.getElementById("cad"), {
+  // 可选：指向 CDN 或提供 dist 的子路径
+  // base: "/static/shiliu-cad/",
+});
+handle.dispose?.();
 ```
 
-宿主容器必须有确定的宽高（组件按容器尺寸自适应，并跟随窗口缩放重绘）。
+组件铺满宿主元素，接管滚轮缩放到光标、拖拽平移、双击 fit、触摸双指缩放；颜色来自
+图纸自身的图层色，主题只切换背景色。
 
-### API
-
-| 导出 | 说明 |
-| --- | --- |
-| `mountCAD(el, options?)` | 挂载组件。`options.base` 指定 dist 目录 URL（默认用包内 `dist/`）；`options.config` 覆盖 `nsgo.json` 字段。返回 `{ dispose? }`。 |
-| `probe(base?)` | 只读探测 dist 是否就位，返回 `{ ok, version, wasm, wasmSize }`（失败时返回 `{ ok: false, status/error }`）。 |
-
-### 加载自己的图纸
-
-组件启动时读取宿主页面上的两个全局变量。应用跑在同源 iframe 里，读不到自己的全局时
-会回退到 `parent`：
+### 打开自己的图纸
 
 ```js
-// 图纸字节：name 用于工具栏标题，data 是 Uint8Array / ArrayBuffer
+// 图纸字节：name 用作标题，data 是 Uint8Array / ArrayBuffer
 globalThis.__shiliuCadDWG = { name: "floor-plan.dwg", data: bytes };
-// 初始外观：'dark' 或 'light'，不设则按浅色启动
-globalThis.__shiliuCadTheme = "dark";
+// 初始外观："dark" 或 "light"；不设时组件默认深色
+globalThis.__shiliuCadTheme = "light";
 
-const { mount } = await import(new URL(config.loader, base).href);
-await mount(document.getElementById("cad"), base.href, { config });
-```
-
-图纸解析全部在本机完成，字节不会离开这个页面。
-
-### 直接引用产物
-
-`dist/` 是完整的 Web 产物。不想走 npm 解析时，把整个目录拷到静态目录，按
-`mount(el, baseURL, { config })` 的方式手动加载：
-
-```js
+// 直接用底层入口：自己取清单再调 mount()。
+// 上面 mountCAD() 也认这两个全局，二选一即可。
 const base = new URL("/static/shiliu-cad/", location.href);
 const config = await (await fetch(new URL("nsgo.json", base))).json();
 const { mount } = await import(new URL(config.loader, base).href);
 await mount(document.getElementById("cad"), base.href, { config });
 ```
 
-`dist/index.html` 是一份现成的演示页，目录起静态服务后直接打开即可。
+解析就在这台机器上完成，字节不会离开页面。不提供 `__shiliuCadDWG` 时，组件打开包内
+自带的示例；`config.sample` / `config.src` 可以指向别处的图纸（`config` 覆盖
+`nsgo.json` 的字段）。
+
+## API
+
+| 导出 | 说明 |
+| --- | --- |
+| `mountCAD(el, options?)` | 把组件挂到 `el`。`options.base` 是 dist 目录（默认用包内 `dist/`）；`options.config` 覆盖 `nsgo.json`。解析为 `{ dispose? }`。 |
+| `probe(base?)` | 取回 dist 清单（`version`、`wasm`、`wasmSize`、`sample` 等）；取不到 `nsgo.json` 时抛错。 |
+
+## dist
+
+`dist/` 是完整的静态构建：
+
+| 文件 | 作用 |
+| --- | --- |
+| `nsgo.json` | 清单（loader、wasm、glue、worker、sample） |
+| `mount.js` | 入口：`mount(host, base, { config, doc })` |
+| `cads_web.js` + `cads_web_bg.wasm` | wasm-bindgen glue 与 Rust 核 |
+| `parse-worker.js` | 解码 / 展开 / 分块的 module worker |
+| `sample.dwg` | 内置示例图纸（6.2 MB），没有图纸字节时打开它 |
+
+部署到任意静态站点即可，`mountCAD` 只需要 dist 的 URL。解包后约 10 MB（wasm 3.6 MB、
+示例 6.2 MB、JS 约 180 KB）；自建部署如果每次挂载都自带字节，可以把 `sample.dwg` 去掉。
 
 ## 限制
 
-- 目前只保证 **Web**（WebAssembly）可嵌入。
-- 演示构建内嵌一张 6.2 MB 的示例 DWG，因此 wasm 约 27 MB（gzip 11 MB / brotli 8 MB）；
-  外部图纸通过上面的全局变量在运行时注入，不需要重新编译。
-- 编辑能力目前是「选中断线 + 删除 + 撤销」；移动 / 复制 / 旋转等 API 在后续版本提供。
+- DWG 覆盖 R2004 与 R2010 容器族（AC1018 / AC1024）。
+- DXF 的 SPLINE、3DFACE、IMAGE/外部参照、独立 ELLIPSE、SHX 字体暂不绘制；图案填充按
+  45° 解析式绘制。
+- DWG 里引用外部光栅文件的 `Image` 实体不绘制（位图数据不在 DWG 内）。
+- 单场景受 wasm32 地址空间约束，500 万段的图纸是目前测过的最大规模。
 
 ## 许可
 
-Apache-2.0。DWG 解析基于 [go-cad](https://github.com/unitedrhino/go-cad)（Apache-2.0），
-UI 引擎为 [NSGo](https://github.com/nsgo-dev/nsgo)（Apache-2.0）。
-
-## 版本
-
-- `0.1.7` — 删除描述其他仓库的段落（源码构建、多平台目标）；dist 不变
-- `0.1.6` — README 精简、截图刷新；dist 与 0.1.5 相同
-- `0.1.5` — 支持运行时加载外部图纸（`__shiliuCadDWG`）、初始外观由宿主指定（`__shiliuCadTheme`）；工具栏与状态栏改为歸藏 Swiss 风
-- `0.1.4` — 中文文档改名为 `README_zh.md`，npm 页面默认显示英文主文档
-- `0.1.3` — README 改为中英双语并加入截图
-- `0.1.2` — 内置示例改为单一的公开示例图纸；dist 由源码重新构建
-- `0.1.1` — 支持 `?doc=N` 指定默认图纸；线宽按背景分档
-- `0.1.0` — 首个可用版本：解析、渲染、缩放平移、拾取、删除撤销、主题、导出
+Apache-2.0。
