@@ -1,3 +1,11 @@
 node_modules/
 *.tgz
 .DS_Store
+
+# Rust 构建产物与本地大文件
+/target/
+crates/*/target/
+crates/cads-web/pkg/
+crates/cads-web/dist/
+crates/cads-web/data/
+crates/*/out/

@@ -1,0 +1,14 @@
+[package]
+name = "dxf-rs"
+version = "0.1.0"
+edition = "2021"
+description = "ASCII DXF parser and .cads scene builder for me/cad-rs"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cads = { path = "../cads" }
+dwg-rs = { path = "../dwg-rs" }
+
+[[bin]]
+name = "dxf2cads"
+path = "src/main.rs"

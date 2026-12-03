@@ -1,0 +1,13 @@
+[package]
+name = "dwg-rs"
+version = "0.1.0"
+edition = "2021"
+description = "DWG 容器层解析（R13/R14/R2000/R2004/R2007/R2010+），me/cad-rs M3 第一步"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cads = { path = "../cads" }
+
+[[bin]]
+name = "dwg-rs"
+path = "src/main.rs"

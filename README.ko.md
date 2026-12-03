@@ -88,6 +88,31 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 어떤 정적 호스트에서든 제공하면 되고, `mountCAD`에는 dist URL만 필요합니다. 압축을 푼 dist는 약 10 MB(wasm 3.6 MB, 샘플 6.2 MB, JS 약 180 KB)입니다. 모든 마운트가 자체 바이트를 주입한다면 셀프 호스팅 사본에서 `sample.dwg`를 제거할 수 있습니다.
 
+## 소스 구성
+
+배포 패키지에는 미리 빌드한 `dist/`가 들어 있고, 렌더러 자체는 이 저장소의 Rust 워크스페이스에 있습니다.
+
+| 경로 | 역할 |
+| --- | --- |
+| `crates/cads` | 씬 모델과 `.cads` v3 블록 형식(64×64 블록, 블록 단위 컬링) |
+| `crates/cads-gpu` | wgpu 렌더러: 인스턴스 세그먼트, 해치 채움, Canvas2D 텍스트 레이어 |
+| `crates/dwg-rs` | DWG 파서(R2004 / R2010)와 `dwg-rs` 내보내기 CLI |
+| `crates/dxf-rs` | ASCII DXF 파서 |
+| `crates/cads-web` | wasm-bindgen 커널, `mount.js`, `parse-worker.js`, `tools/pack-dist.sh` |
+| `crates/cads-cli` | `.cads` 파일 정보를 보는 작은 도구 |
+| `dist/` | npm에 배포하는 미리 빌드한 번들 |
+| `index.js` | npm 진입점(`mountCAD`, `probe`) |
+
+다시 빌드하려면 wasm 타깃과 같은 버전의 bindgen CLI가 필요합니다.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
+```
+
+`--no-build`는 기존 `pkg/`를 재사용해 `dist/`만 다시 조립합니다.
+
 ## 제한 사항
 
 - DWG는 R2004와 R2010 컨테이너 계열(AC1018 / AC1024)을 지원합니다.

@@ -107,6 +107,31 @@ Serve it from any static host; `mountCAD` only needs the dist URL. The unpacked 
 about 10 MB (3.6 MB wasm, 6.2 MB sample, ~180 KB of JS); a self-hosted copy can drop
 `sample.dwg` when every mount injects its own bytes.
 
+## Source layout
+
+The published package carries a prebuilt `dist/`; the renderer itself is this Rust workspace:
+
+| path | role |
+| --- | --- |
+| `crates/cads` | scene model and the `.cads` v3 blocked format (64×64 chunks, per-chunk culling) |
+| `crates/cads-gpu` | wgpu renderer: instanced segments, hatch fills, Canvas2D text layer |
+| `crates/dwg-rs` | DWG parser (R2004 / R2010) and the `dwg-rs` exporter CLI |
+| `crates/dxf-rs` | ASCII DXF parser |
+| `crates/cads-web` | wasm-bindgen kernel, `mount.js`, `parse-worker.js`, `tools/pack-dist.sh` |
+| `crates/cads-cli` | small inspector for a `.cads` file |
+| `dist/` | the prebuilt bundle published to npm |
+| `index.js` | the npm entry point (`mountCAD`, `probe`) |
+
+Rebuilding the bundle needs the wasm target and the matching bindgen CLI:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
+```
+
+`--no-build` re-assembles `dist/` from an existing `pkg/` without recompiling.
+
 ## Limits
 
 - DWG support covers the R2004 and R2010 container families (AC1018 / AC1024).

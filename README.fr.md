@@ -113,6 +113,31 @@ dist décompressé fait environ 10 MB (3.6 MB de wasm, 6.2 MB d'exemple, ~180 KB
 JS) ; une copie auto-hébergée peut omettre `sample.dwg` quand chaque montage injecte ses propres
 octets.
 
+## Structure des sources
+
+Le paquet publié contient un `dist/` déjà compilé ; le moteur de rendu, lui, est ce workspace Rust :
+
+| chemin | rôle |
+| --- | --- |
+| `crates/cads` | modèle de scène et format `.cads` v3 par blocs (blocs 64×64, culling par bloc) |
+| `crates/cads-gpu` | moteur wgpu : segments instanciés, remplissages de hachures, couche de texte Canvas2D |
+| `crates/dwg-rs` | analyseur DWG (R2004 / R2010) et CLI d'export `dwg-rs` |
+| `crates/dxf-rs` | analyseur DXF ASCII |
+| `crates/cads-web` | noyau wasm-bindgen, `mount.js`, `parse-worker.js`, `tools/pack-dist.sh` |
+| `crates/cads-cli` | petit outil d'inspection d'un fichier `.cads` |
+| `dist/` | le bundle précompilé publié sur npm |
+| `index.js` | point d'entrée npm (`mountCAD`, `probe`) |
+
+La reconstruction demande la cible wasm et la CLI bindgen correspondante :
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
+```
+
+`--no-build` réassemble `dist/` depuis un `pkg/` existant.
+
 ## Limites
 
 - La prise en charge DWG couvre les familles de conteneurs R2004 et R2010 (AC1018 / AC1024).

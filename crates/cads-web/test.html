@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>cads-web · wasm 段渲染</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0c0c0e; overflow: hidden; }
+  #cv { position: absolute; left: 0; top: 0; width: 1440px; height: 940px; display: block; }
+  #hud {
+    position: absolute; left: 10px; top: 10px; max-width: 1420px;
+    padding: 8px 10px; border: 1px solid #2c2f36; border-radius: 6px;
+    background: rgba(8, 9, 12, .74); color: #cfd3da;
+    font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="cv" width="1440" height="940"></canvas>
+<pre id="hud">booting…</pre>
+<script type="module">
+import wasmInit, {
+  init as gpuInit,
+  init_backend as gpuInitBackend,
+  load as gpuLoad,
+  load_dwg as gpuLoadDwg,
+  bounds as gpuBounds,
+  set_camera as gpuSetCamera,
+  set_cull as gpuSetCull,
+  render as gpuRender,
+  render_sync as gpuRenderSync,
+  stats as gpuStats,
+} from './pkg/cads_web.js';
+
+// 画布与相机像素尺寸固定成原生参考实现的 1440×940。
+const W = 1440, H = 940;
+const canvas = document.getElementById('cv');
+const hud = document.getElementById('hud');
+
+const q = new URLSearchParams(location.search);
+const fileKey = q.get('file') || 'one';
+const forcedBackend = q.get('backend') || '';   // '' | 'webgpu' | 'webgl2'
+const auto = q.get('auto') === '1';
+// 相机覆盖（验收截图用）：?cx=-35500&cy=228000&scale=0.36
+const camCx = q.has('cx') ? Number(q.get('cx')) : null;
+const camCy = q.has('cy') ? Number(q.get('cy')) : null;
+const camScale = q.has('scale') ? Number(q.get('scale')) : null;
+const useCull = q.get('cull') !== '0';   // cull=0 关视口剔除（对照基准）
+
+const FILES = {
+  one: 'data/one.cads',
+  M: 'data/AC-02-M_t8.cads',
+  mid: 'data/mid-1.5M.cads',
+  D: 'data/AC-02-D_t8.cads',
+  ES: 'data/AC-02-ES_t8.cads',
+  // DWG 直解：原始字节经 serve.py 的 /shiliu-cad/file 端点（模拟插件真实 URL 形态）。
+  DWG_D: '/shiliu-cad/file?src=AC-02-D_t8.dwg',
+  DWG_ES: '/shiliu-cad/file?src=AC-02-ES_t8.dwg',
+  DWG_M: '/shiliu-cad/file?src=AC-02-M_t8.dwg',
+  // 回归 8 图的其余 5 张（文件名含中文，走同一条直读路径）。
+  DWG_N: '/shiliu-cad/file?src=' + encodeURIComponent('AC-02-N_t8.dwg'),
+  DWG_DG9: '/shiliu-cad/file?src=' + encodeURIComponent('DG9洞门加固4种布桩.dwg'),
+  DWG_cityD: '/shiliu-cad/file?src=' + encodeURIComponent('cityD-ics.dwg'),
+  DWG_CZ: '/shiliu-cad/file?src=' + encodeURIComponent('cityC-plan.dwg'),
+  DWG_ST: '/shiliu-cad/file?src=' + encodeURIComponent('station-out.dwg'),
+};
+
+window.__STATE = 'boot';
+window.__ERROR = null;
+window.__RESULT = null;
+window.__START_BENCH = false; // CDP 拍完首帧截图后置 true，再开始 60 帧基准
+
+function say(text) { hud.textContent = text; }
+
+function pct(arr, p) {
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.floor((p / 100) * s.length)))];
+}
+function summary(arr) {
+  const s = arr.filter(v => Number.isFinite(v));
+  return {
+    n: s.length,
+    mean: s.reduce((a, b) => a + b, 0) / s.length,
+    min: Math.min(...s),
+    max: Math.max(...s),
+    p50: pct(s, 50),
+    p95: pct(s, 95),
+  };
+}
+const fmt = (v) => (v === undefined ? '-' : v.toFixed(2));
+
+async function boot() {
+  say('状态: wasm 实例化…');
+  const t0 = performance.now();
+  await wasmInit();
+  const wasmInitMs = performance.now() - t0;
+
+  say('状态: wgpu 初始化（' + (forcedBackend || 'auto') + '）…');
+  const t1 = performance.now();
+  if (forcedBackend) await gpuInitBackend('cv', forcedBackend);
+  else await gpuInit('cv');
+  gpuSetCull(useCull);
+  const gpuInitMs = performance.now() - t1;
+  const heapAfterInit = JSON.parse(gpuStats()).wasmHeapBytes;
+
+  // ---- 载入 .cads ----
+  const url = FILES[fileKey];
+  if (!url) throw new Error('未知 file key: ' + fileKey);
+  say('状态: 下载 ' + url + ' …');
+  const tf = performance.now();
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error('fetch ' + url + ' -> ' + resp.status);
+  let bytes = new Uint8Array(await resp.arrayBuffer());
+  const fetchMs = performance.now() - tf;
+
+  // 按魔数分派：.cads 走 load()，DWG 原始字节走 load_dwg()（dwg-rs 直解）。
+  const head = String.fromCharCode(...bytes.subarray(0, Math.min(8, bytes.length)));
+  const format = head.startsWith('CADS') ? 'cads' : head.startsWith('AC1') ? 'dwg' : 'unknown';
+  say('状态: 解析 + 上传 ' + (bytes.length / 1e6).toFixed(1) + 'MB (' + format + ') …');
+  const tl = performance.now();
+  if (format === 'dwg') gpuLoadDwg(bytes);
+  else if (format === 'cads') gpuLoad(bytes);
+  else throw new Error('无法识别的图纸格式: ' + JSON.stringify(head));
+  const loadMs = performance.now() - tl;
+  const fileBytes = bytes.length;
+  bytes = null; // 让 wasm/JS 侧的 83MB 副本尽快可回收
+
+  // ---- 相机：header core bbox 适配（与参考实现 fit_scale * 0.92 同口径）----
+  const b = gpuBounds().split(',').map(Number);
+  let [minx, miny, maxx, maxy, cminx, cminy, cmaxx, cmaxy] = b;
+  let cw = cmaxx - cminx, ch = cmaxy - cminy;
+  if (!(cw > 0) || !(ch > 0)) {
+    cw = (maxx - minx) || 1; ch = (maxy - miny) || 1;
+    cminx = minx; cminy = miny; cmaxx = maxx; cmaxy = maxy;
+  }
+  const fitScale = Math.min(W / cw, H / ch) * 0.92;
+  const cx0 = Number.isFinite(camCx) ? camCx : (cminx + cmaxx) / 2;
+  const cy0 = Number.isFinite(camCy) ? camCy : (cminy + cmaxy) / 2;
+  const viewScale = Number.isFinite(camScale) && camScale > 0 ? camScale : fitScale;
+  gpuSetCamera(cx0, cy0, viewScale, W, H);
+  gpuRender();
+
+  const st0 = JSON.parse(gpuStats());
+  say([
+    'format: ' + format + '  input: ' + (fileBytes / 1e6).toFixed(1) + 'MB  backend: ' + st0.backend + '  adapter: ' + st0.adapter,
+    'segs: ' + st0.segs + '  chunks: ' + st0.chunks + '  gpu: ' + (st0.gpuBytes / 1e6).toFixed(1) + 'MB',
+    'load: ' + loadMs.toFixed(1) + 'ms (rust ' + st0.loadMs.toFixed(1) + 'ms)  heap: ' + (st0.wasmHeapBytes / 1e6).toFixed(0) + 'MB',
+    'cam: center=(' + cx0.toFixed(0) + ',' + cy0.toFixed(0) + ') scale=' + viewScale.toFixed(4),
+    'text: ' + st0.texts + ' 条, drawn=' + st0.textsDrawn + ' ' + st0.textMs.toFixed(2) + 'ms' +
+      '  fill: ' + st0.fills + ' 条/' + st0.fillTris + ' 三角 hatch=' + st0.hatchVerts + 'v solid=' + st0.solidVerts + 'v',
+    'cull: ' + (st0.cull ? 'on' : 'off') + '  visibleSegs=' + st0.visibleSegs + '/' + st0.segs + '  runs=' + st0.runs,
+  ].join('\n'));
+  window.__RENDERED = true;
+  window.__STATE = 'rendered';
+  window.__RENDER_INFO = { ...st0, format };
+
+  if (!auto) {
+    window.__RESULT = { file: fileKey, format, fileBytes, ready: true, stats: st0, init: { wasmMs: wasmInitMs, gpuMs: gpuInitMs }, fetchMs, load: { jsMs: loadMs, rustMs: st0.loadMs } };
+    window.__STATE = 'done';
+    return;
+  }
+
+  // 等 CDP 拍完首帧截图再开跑，保证 initial.png 是适配视图而不是平移中的某一帧。
+  await new Promise((resolve) => {
+    const iv = setInterval(() => {
+      if (window.__START_BENCH) { clearInterval(iv); resolve(); }
+    }, 20);
+  });
+
+  // ---- 60 帧平移基准：只改 cam uniform ----
+  const stepPx = 4;
+  const step = stepPx / viewScale;
+  const y = cy0;
+
+  say('状态: 基准中…');
+  const syncOk = st0.backend === 'webgpu';
+  const camOf = (i) => [cx0 + i * step, y, viewScale];
+  // 预热
+  for (let i = 0; i < 4; i++) {
+    gpuSetCamera(...camOf(i), W, H);
+    if (syncOk) await gpuRenderSync(); else gpuRender();
+  }
+
+  // 1) CPU 提交耗时（JS 侧 + rust 侧）
+  const cpu = [];
+  for (let i = 0; i < 60; i++) {
+    gpuSetCamera(...camOf(i + 4), W, H);
+    const t = performance.now();
+    gpuRender();
+    cpu.push(performance.now() - t);
+  }
+
+  // 2) GPU 完成耗时（1×1 probe copy + mapAsync；仅 WebGPU）
+  const gpu = [];
+  if (syncOk) {
+    for (let i = 0; i < 40; i++) {
+      gpuSetCamera(...camOf(i + 64), W, H);
+      gpu.push(await gpuRenderSync());
+    }
+  }
+
+  // 3) rAF 节奏（含合成器；反应真实上限）
+  const raf = await new Promise((resolve) => {
+    const ts = [];
+    let last = 0, n = 0;
+    const tick = (t) => {
+      if (last) ts.push(t - last);
+      last = t;
+      gpuSetCamera(...camOf(n + 104), W, H);
+      gpuRender();
+      n++;
+      if (n < 61) requestAnimationFrame(tick);
+      else resolve(ts);
+    };
+    requestAnimationFrame(tick);
+  });
+
+  const st = JSON.parse(gpuStats());
+  const result = {
+    file: fileKey,
+    format,
+    fileBytes,
+    segs: st.segs,
+    chunks: st.chunks,
+    camera: { center: [cx0, cy0], scale: viewScale, fitScale },
+    cull: useCull,
+    backend: st.backend,
+    adapter: st.adapter,
+    canvas: [W, H],
+    fitScale,
+    center: [cx0, cy0],
+    init: { wasmMs: wasmInitMs, gpuMs: gpuInitMs },
+    fetchMs,
+    load: { jsMs: loadMs, rustMs: st.loadMs },
+    gpuBytes: st.gpuBytes,
+    memory: {
+      wasmHeapAfterInitBytes: heapAfterInit,
+      wasmHeapBytes: st.wasmHeapBytes,
+      heapPeakBytes: st.heapPeakBytes,
+      jsHeap: performance.memory ? {
+        usedJSHeapSize: performance.memory.usedJSHeapSize,
+        totalJSHeapSize: performance.memory.totalJSHeapSize,
+        jsHeapSizeLimit: performance.memory.jsHeapSizeLimit,
+      } : null,
+    },
+    cpuSubmit: summary(cpu),
+    gpuComplete: summary(gpu),
+    gpuCompleteRaw: gpu,
+    rafInterval: summary(raf),
+    rustRenderCpuMs: st.renderCpuMs,
+    rustSyncMs: st.syncMs,
+    stats: st,
+  };
+  window.__RESULT = result;
+  window.__STATE = 'done';
+  say([
+    'DONE ' + fileKey + ' backend=' + st.backend + ' segs=' + st.segs +
+      ' scale=' + viewScale.toFixed(3) + ' cull=' + st.cull,
+    'CPU submit  mean=' + fmt(result.cpuSubmit.mean) + 'ms p95=' + fmt(result.cpuSubmit.p95) + 'ms',
+    'GPU complete n=' + gpu.length + ' mean=' + fmt(result.gpuComplete.mean) + 'ms p95=' + fmt(result.gpuComplete.p95) + 'ms',
+    'rAF interval mean=' + fmt(result.rafInterval.mean) + 'ms p95=' + fmt(result.rafInterval.p95) + 'ms',
+    'wasm heap=' + (st.wasmHeapBytes / 1e6).toFixed(0) + 'MB peak=' + (st.heapPeakBytes / 1e6).toFixed(0) + 'MB gpu=' + (st.gpuBytes / 1e6).toFixed(1) + 'MB',
+  ].join('\n'));
+}
+
+boot().catch((e) => {
+  window.__ERROR = String((e && (e.stack || e.message)) || e);
+  window.__STATE = 'error';
+  say('ERROR: ' + window.__ERROR);
+  console.error(e);
+});
+</script>
+</body>
+</html>

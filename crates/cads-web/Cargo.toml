@@ -1,0 +1,34 @@
+[package]
+name = "cads-web"
+version = "0.1.0"
+edition = "2021"
+description = "把 cads-gpu 的段渲染内核搬进浏览器：wasm + wgpu（WebGPU 优先，WebGL2 回退）"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# 依赖只在 wasm32 下有实体实现（src/wasm.rs）；宿主上 cads-web 是空壳，
+# 这样 workspace 的 `cargo build --release` 不会把 web 侧依赖拖进 native 构建。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cads = { path = "../cads" }
+# 输入层：DWG 原始字节 → 段/文本/填充（dwg-rs 的 scene::expand）。
+dwg-rs = { path = "../dwg-rs" }
+wgpu = { version = "25", default-features = false, features = ["wgsl", "webgpu", "webgl"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Navigator",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Node",
+    "CssStyleDeclaration",
+    "CanvasRenderingContext2d",
+    "Performance",
+    "console",
+] }
+bytemuck = { version = "1", features = ["derive"] }
+futures-channel = "0.3"
+console_error_panic_hook = "0.1"

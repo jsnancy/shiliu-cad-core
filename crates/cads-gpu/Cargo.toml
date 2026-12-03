@@ -1,0 +1,15 @@
+[package]
+name = "cads-gpu"
+# 本 crate 现有 cads-gpu / preview 两个 bin；保持 `cargo run -p cads-gpu -- in out` 默认跑离线渲染器。
+default-run = "cads-gpu"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+cads = { path = "../cads" }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+png = "0.17"
+wgpu = "25"
+# 文字层：排版/字形回退用 cosmic-text，字形位图由 swash 栅格化（不锁 wgpu 版本）。
+cosmic-text = "0.19"

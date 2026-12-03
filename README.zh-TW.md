@@ -88,6 +88,31 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 從任何靜態主機提供即可；`mountCAD` 只需要 dist 的 URL。解開後的 dist 約 10 MB（wasm 3.6 MB、範例 6.2 MB、JS 約 180 KB）；若每次掛載都會注入自己的位元組，自架副本可以移除 `sample.dwg`。
 
+## 原始碼結構
+
+npm 套件裡帶的是預先建置的 `dist/`，渲染器本身就在這個儲存庫的 Rust 工作區裡：
+
+| 路徑 | 作用 |
+| --- | --- |
+| `crates/cads` | 場景模型與 `.cads` v3 分塊格式（64×64 塊、分塊剔除） |
+| `crates/cads-gpu` | wgpu 渲染器：實例化線段、填充、Canvas2D 文字層 |
+| `crates/dwg-rs` | DWG 解析（R2004 / R2010）與 `dwg-rs` 匯出命令列 |
+| `crates/dxf-rs` | ASCII DXF 解析 |
+| `crates/cads-web` | wasm-bindgen 內核、`mount.js`、`parse-worker.js`、`tools/pack-dist.sh` |
+| `crates/cads-cli` | 只看 `.cads` 檔案資訊的小工具 |
+| `dist/` | 發佈到 npm 的預先建置產物 |
+| `index.js` | npm 入口（`mountCAD`、`probe`） |
+
+重新建置需要 wasm 目標與對應版本的 bindgen：
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
+```
+
+`--no-build` 重用現有 `pkg/`，只重新組裝 `dist/`。
+
 ## 限制
 
 - DWG 涵蓋 R2004 與 R2010 容器家族（AC1018 / AC1024）。

@@ -111,6 +111,31 @@ entpackte dist umfasst etwa 10 MB (3.6 MB wasm, 6.2 MB Beispiel, ~180 KB JS);
 eine selbst gehostete Kopie kann `sample.dwg` weglassen, wenn jeder Mount seine eigenen Bytes
 injiziert.
 
+## Quellstruktur
+
+Das veröffentlichte Paket enthält ein vorgebautes `dist/`; der Renderer selbst liegt in diesem Rust-Workspace:
+
+| Pfad | Rolle |
+| --- | --- |
+| `crates/cads` | Szenenmodell und das blockweise `.cads`-v3-Format (64×64-Blöcke, Culling pro Block) |
+| `crates/cads-gpu` | wgpu-Renderer: instanzierte Segmente, Schraffurfüllungen, Canvas2D-Textlayer |
+| `crates/dwg-rs` | DWG-Parser (R2004 / R2010) und die `dwg-rs`-Export-CLI |
+| `crates/dxf-rs` | ASCII-DXF-Parser |
+| `crates/cads-web` | wasm-bindgen-Kern, `mount.js`, `parse-worker.js`, `tools/pack-dist.sh` |
+| `crates/cads-cli` | kleines Werkzeug für `.cads`-Dateien |
+| `dist/` | das vorgebaute, auf npm veröffentlichte Bundle |
+| `index.js` | npm-Einstiegspunkt (`mountCAD`, `probe`) |
+
+Ein Neubau braucht das wasm-Ziel und die passende bindgen-CLI:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
+```
+
+`--no-build` setzt `dist/` aus einem vorhandenen `pkg/` neu zusammen.
+
 ## Grenzen
 
 - Die DWG-Unterstützung deckt die Container-Familien R2004 und R2010 ab (AC1018 / AC1024).

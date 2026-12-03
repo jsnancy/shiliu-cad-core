@@ -13,8 +13,7 @@
     "index.js",
     "dist",
     "assets",
-    "README.md",
-    "README_zh.md",
+    "README*.md",
     "LICENSE"
   ],
   "keywords": [

@@ -107,6 +107,31 @@ await mount(document.getElementById("cad"), base.href, { config });
 الضغط نحو 10 MB (3.6 MB لـ wasm، و6.2 MB للنموذج، و~180 KB من JS)؛ ويمكن لنسخة مستضافة
 ذاتيًا أن تحذف `sample.dwg` إذا كانت كل عملية تثبيت تحقن بايتاتها الخاصة.
 
+## بنية المصدر
+
+تحتوي الحزمة المنشورة على `dist/` مبنيًّا مسبقًا، أما محرك العرض نفسه فهو مساحة عمل Rust هذه:
+
+| المسار | الدور |
+| --- | --- |
+| `crates/cads` | نموذج المشهد وصيغة `.cads` v3 المقسّمة إلى كتل (كتل 64×64، واستبعاد الكتل غير الظاهرة) |
+| `crates/cads-gpu` | عارض wgpu: مقاطع مُنمَّطة، وملء التظليل، وطبقة نصوص Canvas2D |
+| `crates/dwg-rs` | محلّل DWG (R2004 / R2010) وأداة `dwg-rs` للسطر البرمجي |
+| `crates/dxf-rs` | محلّل DXF بالنصّ العادي |
+| `crates/cads-web` | نواة wasm-bindgen و`mount.js` و`parse-worker.js` و`tools/pack-dist.sh` |
+| `crates/cads-cli` | أداة صغيرة لعرض معلومات ملف `.cads` |
+| `dist/` | الحزمة المبنية مسبقًا المنشورة على npm |
+| `index.js` | نقطة دخول npm (`mountCAD`، `probe`) |
+
+إعادة البناء تحتاج هدف wasm وأداة bindgen المطابقة:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
+```
+
+و`--no-build` يعيد تجميع `dist/` من `pkg/` موجود مسبقًا.
+
 ## الحدود
 
 - يغطي دعم DWG عائلتي الحاويات R2004 وR2010 (AC1018 / AC1024).
