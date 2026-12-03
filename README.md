@@ -75,21 +75,21 @@ globalThis.__shiliuCadTheme = "light";
 // Low-level path: load the manifest yourself and call mount() directly.
 // mountCAD() does this for you and keeps the same globals working.
 const base = new URL("/static/shiliu-cad/", location.href);
-const config = await (await fetch(new URL("nsgo.json", base))).json();
+const config = await (await fetch(new URL("manifest.json", base))).json();
 const { mount } = await import(new URL(config.loader, base).href);
 await mount(document.getElementById("cad"), base.href, { config });
 ```
 
 Parsing happens on this machine; the bytes never leave the page. Without
 `__shiliuCadDWG` the viewer opens the packaged sample, or whatever `config.sample` /
-`config.src` points at (`config` overrides the fields of `nsgo.json`).
+`config.src` points at (`config` overrides the fields of `manifest.json`).
 
 ## API
 
 | export | description |
 | --- | --- |
-| `mountCAD(el, options?)` | Mounts the viewer into `el`. `options.base` is the URL of the dist directory (defaults to the packaged `dist/`); `options.config` overrides `nsgo.json`. Resolves to `{ dispose? }`. |
-| `probe(base?)` | Fetches the dist manifest and resolves to it (`version`, `wasm`, `wasmSize`, `sample`, …); throws when `nsgo.json` is missing. |
+| `mountCAD(el, options?)` | Mounts the viewer into `el`. `options.base` is the URL of the dist directory (defaults to the packaged `dist/`); `options.config` overrides `manifest.json`. Resolves to `{ dispose? }`. |
+| `probe(base?)` | Fetches the dist manifest and resolves to it (`version`, `wasm`, `wasmSize`, `sample`, …); throws when `manifest.json` is missing. |
 
 ## dist
 
@@ -97,13 +97,14 @@ Parsing happens on this machine; the bytes never leave the page. Without
 
 | file | role |
 | --- | --- |
-| `nsgo.json` | manifest (loader, wasm, glue, worker, sample) |
+| `manifest.json` | manifest (loader, wasm, glue, worker, sample) |
 | `mount.js` | entry: `mount(host, base, { config, doc })` |
 | `cads_web.js` + `cads_web_bg.wasm` | wasm-bindgen glue and the Rust kernel |
 | `parse-worker.js` | module worker for decode / expand / chunk |
 | `sample.dwg` | built-in sample drawing (6.2 MB), opened when no bytes are injected |
 
-Serve it from any static host; `mountCAD` only needs the dist URL. The unpacked dist is
+Serve it from any static host; `mountCAD` only needs the dist URL. The manifest was named
+`nsgo.json` before 0.2.5 (after the retired NSGo engine); the fields are unchanged. The unpacked dist is
 about 10 MB (3.6 MB wasm, 6.2 MB sample, ~180 KB of JS); a self-hosted copy can drop
 `sample.dwg` when every mount injects its own bytes.
 

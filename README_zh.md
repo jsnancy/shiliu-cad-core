@@ -70,21 +70,21 @@ globalThis.__shiliuCadTheme = "light";
 // 直接用底层入口：自己取清单再调 mount()。
 // 上面 mountCAD() 也认这两个全局，二选一即可。
 const base = new URL("/static/shiliu-cad/", location.href);
-const config = await (await fetch(new URL("nsgo.json", base))).json();
+const config = await (await fetch(new URL("manifest.json", base))).json();
 const { mount } = await import(new URL(config.loader, base).href);
 await mount(document.getElementById("cad"), base.href, { config });
 ```
 
 解析就在这台机器上完成，字节不会离开页面。不提供 `__shiliuCadDWG` 时，组件打开包内
 自带的示例；`config.sample` / `config.src` 可以指向别处的图纸（`config` 覆盖
-`nsgo.json` 的字段）。
+`manifest.json` 的字段）。
 
 ## API
 
 | 导出 | 说明 |
 | --- | --- |
-| `mountCAD(el, options?)` | 把组件挂到 `el`。`options.base` 是 dist 目录（默认用包内 `dist/`）；`options.config` 覆盖 `nsgo.json`。解析为 `{ dispose? }`。 |
-| `probe(base?)` | 取回 dist 清单（`version`、`wasm`、`wasmSize`、`sample` 等）；取不到 `nsgo.json` 时抛错。 |
+| `mountCAD(el, options?)` | 把组件挂到 `el`。`options.base` 是 dist 目录（默认用包内 `dist/`）；`options.config` 覆盖 `manifest.json`。解析为 `{ dispose? }`。 |
+| `probe(base?)` | 取回 dist 清单（`version`、`wasm`、`wasmSize`、`sample` 等）；取不到 `manifest.json` 时抛错。 |
 
 ## dist
 
@@ -92,13 +92,14 @@ await mount(document.getElementById("cad"), base.href, { config });
 
 | 文件 | 作用 |
 | --- | --- |
-| `nsgo.json` | 清单（loader、wasm、glue、worker、sample） |
+| `manifest.json` | 清单（loader、wasm、glue、worker、sample） |
 | `mount.js` | 入口：`mount(host, base, { config, doc })` |
 | `cads_web.js` + `cads_web_bg.wasm` | wasm-bindgen glue 与 Rust 核 |
 | `parse-worker.js` | 解码 / 展开 / 分块的 module worker |
 | `sample.dwg` | 内置示例图纸（6.2 MB），没有图纸字节时打开它 |
 
-部署到任意静态站点即可，`mountCAD` 只需要 dist 的 URL。解包后约 10 MB（wasm 3.6 MB、
+部署到任意静态站点即可，`mountCAD` 只需要 dist 的 URL。0.2.5 之前的清单文件叫 `nsgo.json`
+（沿用已退役的 NSGo 引擎命名），字段完全一致。解包后约 10 MB（wasm 3.6 MB、
 示例 6.2 MB、JS 约 180 KB）；自建部署如果每次挂载都自带字节，可以把 `sample.dwg` 去掉。
 
 ## 限制

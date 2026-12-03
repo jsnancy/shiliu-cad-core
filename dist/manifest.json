@@ -1,6 +1,6 @@
 {
   "name": "shiliu-cad-core",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "release": true,
   "kernel": "cads-rs (Rust/WASM)",
   "loader": "mount.js",

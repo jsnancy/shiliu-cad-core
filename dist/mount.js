@@ -1,5 +1,5 @@
 /*
- * mount.js —— 十六 CAD 预览插件核的模块入口（nsgo.json 契约）
+ * mount.js —— 十六 CAD 预览插件核的模块入口（dist/manifest.json 契约）
  *
  * 契约（与旧核 dist/mount.*.js 的调用形态一致，插件 view 页零改动）：
  *   const { mount } = await import(new URL(config.loader, base).href);
@@ -1020,7 +1020,7 @@ export async function mount(host, base, options = {}) {
 
   function resolveSamples() {
     // 优先 config.src；"user:" 走插件文件接口（视图页正常会先灌 __shiliuCadDWG，这里只是兜底）
-    // 都没给就退回 dist 自带的内置示例 sample.dwg（与 nsgo.json 的 sample 字段一致）。
+    // 都没给就退回 dist 自带的内置示例 sample.dwg（与 manifest.json 的 sample 字段一致）。
     const src = config.src || config.sample || "sample.dwg";
     if (typeof src !== "string" || !src) return null;
     if (src.startsWith("user:")) {
@@ -1139,7 +1139,7 @@ export async function mount(host, base, options = {}) {
     await initCadsWasm({ module_or_path: wasmUrl });
     console.log("cads-mount: wasm ready");
     refreshCanvasSize();
-    // 调试/验收：?shiliu-cad-backend=webgl 强制回退后端（正式视图不带该参数，走 nsgo.json 的 auto）。
+    // 调试/验收：?shiliu-cad-backend=webgl 强制回退后端（正式视图不带该参数，走 manifest.json 的 auto）。
     let forcedBackend = null;
     try {
       forcedBackend = new URLSearchParams(globalThis.location?.search || "").get("shiliu-cad-backend");

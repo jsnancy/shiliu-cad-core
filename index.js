@@ -23,7 +23,7 @@ function defaultBase() {
  * @param {HTMLElement} el 宿主容器（需要有确定的宽高，组件按容器尺寸自适应）。
  * @param {{ base?: string, config?: object, doc?: object }} [options]
  *   base —— dist 目录的 URL（部署到 CDN 或子路径时用）。
- *   config —— 覆盖 nsgo.json 的字段（一般不需要）。
+ *   config —— 覆盖 manifest.json 的字段（一般不需要）。
  *   doc —— 图纸来源（{ name, data }），不传时读 globalThis.__shiliuCadDWG。
  * @returns {Promise<{ dispose?: () => void }>} 挂载结果，dispose 可卸载。
  */
@@ -35,13 +35,13 @@ export async function mountCAD(el, options = {}) {
 }
 
 /**
- * 探测 dist 是否可加载，返回 nsgo.json 的内容（组件清单）。
+ * 探测 dist 是否可加载，返回 manifest.json 的内容（组件清单）。
  *
  * @param {string} [base] dist 目录 URL。
  */
 export async function probe(base = defaultBase()) {
-  const res = await fetch(new URL("nsgo.json", base), { cache: "no-cache" });
-  if (!res.ok) throw new Error(`shiliu-cad-core: nsgo.json ${res.status}`);
+  const res = await fetch(new URL("manifest.json", base), { cache: "no-cache" });
+  if (!res.ok) throw new Error(`shiliu-cad-core: manifest.json ${res.status}`);
   return res.json();
 }
 
