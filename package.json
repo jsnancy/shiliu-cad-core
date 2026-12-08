@@ -1,6 +1,6 @@
 {
   "name": "shiliu-cad-core",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "description": "Embeddable CAD viewer core: DWG/DXF parsing and GPU rendering compiled from Rust to WebAssembly (wgpu/WebGPU, WebGL2 fallback). Blocked scene format, instanced line rendering, Canvas2D text layer, hatch fills and preview-plugin embedding in one dist.",
   "type": "module",
   "main": "./index.js",
