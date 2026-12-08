@@ -34,8 +34,8 @@ Hineingezoomt in einen Grundriss: Ein ausgewähltes Segment ist hervorgehoben, u
 - **Auswählen und Messen** — klicken Sie auf ein Segment, um es hervorzuheben (Shift/Cmd
   ergänzt die Auswahl, bis zu 64); ein `Alt`/`Option`-Klick auf zwei Punkte liest Distanz und
   Azimut; `Esc` hebt die Auswahl auf
-- **Kleines dist** — die wasm-Binary ist ~3.6 MB (≈1.1 MB gzip); eine Zeichnung mit 5M
-  Segmenten rendert in ~14 ms bei 1440×940 auf einem Apple M5
+- **Kleines dist** — die wasm-Binary ist ~3.6 MB (≈1.1 MB gzip); eine Zeichnung mit 350K
+  Segmenten rendert in ~2,3 ms bei 1440×940 auf einem Apple M5
 - **Winzige API** — `mountCAD(el, options?)` bindet den Viewer ein; `probe(base?)` liest das
   dist-Manifest
 
@@ -143,8 +143,9 @@ CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
   noch nicht gezeichnet; Schraffurmuster werden analytisch unter 45° gezeichnet.
 - `Image`-Entitäten in DWG-Dateien, die auf externe Rasterdateien verweisen, werden nicht
   gezeichnet (die Bitmap-Daten liegen außerhalb der DWG).
-- Eine einzelne Szene ist durch den wasm32-Adressraum begrenzt; die Fixture mit 5M Segmenten
-  ist die größte getestete Zeichnung.
+- Eine einzelne Szene ist durch den wasm32-Adressraum begrenzt. Segmente entstehen in
+  Viewport-Präzision; bei den sieben echten Zeichnungen liefert selbst die größte (ES) nur
+  766K Segmente bei 60,9 MB wasm-Heap-Spitze.
 
 ## Lizenz
 

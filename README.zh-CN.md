@@ -30,8 +30,8 @@
 - **分块场景**——`.cads` v3 把图纸切成 64×64 的块，平移缩放只做逐块剔除，不再整页重画
 - **拾取与测量**——单击选中线段并高亮（Shift/Cmd 累加，最多 64 段）；`Alt`/`Option`
   单击两次读出距离与方位角；`Esc` 清空
-- **小体积**——wasm 约 3.6 MB（gzip 约 1.1 MB）；Apple M5 上 500 万段的图纸
-  1440×940 一帧约 14 ms
+- **小体积**——wasm 约 3.6 MB（gzip 约 1.1 MB）；Apple M5 上 35 万段的图纸
+  1440×940 一帧约 2.3 ms（细分按视口精度出图，不再有固定角下限）
 - **极简 API**——`mountCAD(el, options?)` 挂载，`probe(base?)` 读取 dist 清单
 
 ## 性能（M5 / Metal，1440×940，真实图纸）
@@ -132,7 +132,8 @@ CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
 - DXF 的 SPLINE、3DFACE、IMAGE/外部参照、独立 ELLIPSE、SHX 字体暂不绘制；图案填充按
   45° 解析式绘制。
 - DWG 里引用外部光栅文件的 `Image` 实体不绘制（位图数据不在 DWG 内）。
-- 单场景受 wasm32 地址空间约束，500 万段的图纸是目前测过的最大规模。
+- 单场景受 wasm32 地址空间约束；细分按视口精度出图后，实测 7 张真图里段数最多的
+  ES 为 76.6 万段（wasm 堆峰值 60.9 MB）。
 
 ## 许可
 

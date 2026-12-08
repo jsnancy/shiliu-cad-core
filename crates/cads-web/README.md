@@ -81,7 +81,12 @@ node crates/cads-web/tools/bench.mjs 'http://127.0.0.1:8099/test.html?file=ES&au
 `bench.mjs` 只用 CDP（依赖 `ws`），启动 `--headless=new --enable-unsafe-webgpu` 的 Chrome 158，
 拍首帧后才放行页面的 60 帧基准（页面用 `window.__START_BENCH` 等信号）。
 
-## 实测（Chrome 158 headless / Apple M5 / 1440×940 / WebGPU）
+> **性能数据口径**：本节到「8 图验收」之间的表是 2026-12-02 的记录，当时细分受 1° 弧角
+> 硬上限支配（D 图 343 万段、ES 501 万段）。2026-12-08 起细分改为「0.35px / 视口缩放」，
+> 同一相机下 D 图 354 万→35.4 万段、ES 501 万→76.6 万段；载入与帧时间见下文
+> 「载入耗时」「帧时间」两节，架构层面见 `docs/ARCH-V2.md` §14。
+
+## 实测（Chrome 158 headless / Apple M5 / 1440×940 / WebGPU，2026-12-02 口径）
 
 产物：`cads_web_bg.wasm` 3,561,098 B（gzip 1,096,768 B）+ `cads_web.js` 120,949 B（含 DWG 解析与 GBK 码表）。
 
@@ -117,7 +122,7 @@ node crates/cads-web/tools/bench.mjs 'http://127.0.0.1:8099/test.html?file=ES&au
   墙钟由 GPU 决定。⇒ 想再快，两边都要减实例数（视口剔除/合批），而不是换后端。
 
 
-## 阶段二实测（文字层 / 填充层 / 视口剔除）
+## 阶段二实测（文字层 / 填充层 / 视口剔除，2026-12-02 口径）
 
 `tools/bench.mjs` 的 60 帧平移 + 40 帧 `render_sync`，数字为 GPU 完成耗时（probe 回读），
 `cull=0` 关剔除做对照。D=3.43M 段、ES=5.01M 段、M=319K 段。
@@ -181,39 +186,41 @@ CADP 包（`build_pack`）：92B 头（`magic "CADP"`、版本、块数/文字�
 `bytemuck::cast_slice` 的连续拷贝，主线程拿到后**一次** `write_buffer` 就能建好段缓冲，省掉旧路径在
 主线程上对整个 chunks 的两次大拷贝和逐块提交。
 
-展开参数与 native `dwg-rs <file> --tocads`（不带 `--tolerance`）一致：`ExpandOptions::default()`
-（模型空间、INSERT 递归展开、1° 弧上限、弦高 diag/2000）。GBK 文本复用 dwg-rs 的 GBK 解码表：
+展开参数与 native `dwg-rs <file> --tocads` 一致：`ExpandOptions::default()`
+（模型空间、INSERT 递归展开），细分容差由视口缩放决定（`0.35px / scale`）。GBK 文本复用 dwg-rs 的 GBK 解码表：
 `src/iconv.rs` + `src/gbk.bin` 导出同名 `iconv_open/iconv/iconv_close`（只实现 GBK→UTF-8），
 dwg-rs 本身未改。先落 .cads 再复用 `load()` 是刻意为之：段/文字/填充/剔除/timing 与 .cads 输入
 走同一条代码，唯一差别只是前面多了解析。
 
-### 载入耗时：主线程同步 vs worker（1440×940 / WebGPU / Apple M5）
+### 载入耗时（1440×940 / WebGPU / Apple M5）
 
-主线程同步路径（本次实测，`load_dwg` 一条链全在主线程）：
+2026-12-08 口径：细分按 `0.35px / 视口缩放` 出图，首帧走 worker，解析结果按内容哈希
+落 OPFS 缓存。
 
-| 图 | 段/文本/填充 | decode | expand | 分块+core | 合计 `loadMs` | 最长长任务 | 加载期 rAF 帧数 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| D | 3,430,510 / 1,952 / 2,612 | 115 ms | 327 ms | 84 ms + 其余 | **906 ms** | **911 ms** | 5 |
-| ES | 5,009,197 / 6,531 / 1,094 | 29 ms | 770 ms | 122 ms + 其余 | **1,361 ms** | **1,365 ms** | 6 |
+worker 路径（`load_pack` 是主线程阻塞时间）：
 
-worker 路径（同一 dist，只换了解析线程；`loadMs` 是主线程 `load_pack` 的阻塞时间）：
+| 图 | 段/文本/填充 | worker decode/expand/texts/fills/chunks/pack | worker 合计 | 主线程装载 | 端到端 | wasm 堆峰值 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| D | 353,344 / 1,903 / 2,261 | 189/70/3/2/28/2 ms | **294 ms** | **36 ms** | ~330 ms | 60.9 MB |
+| ES | 765,521 / 6,531 / 790 | 43/150/6/5/54/4 ms | **262 ms** | **17 ms** | ~279 ms | 52.4 MB |
 
-| 图 | worker 解析 | 其中 decode/expand/texts/fills/chunks/pack | 主线程 loadMs | 装包+上传 uploadMs | 端到端 totalMs | 首帧 readyAt | 最长长任务 | 加载期 rAF 帧数 |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| D | 865 ms | 119/329/1/1/391/3 ms | **28 ms** | 38 ms | 912 ms | 966 ms | **0–1 条，≤54 ms**（一次上传尖峰） | **54** |
-| ES | 1,316 ms | 30/722/3/2/500/4 ms | **26 ms** | 39 ms | 1,374 ms | 1,426 ms | **0–1 条，≤54 ms** | **81** |
+二次打开（同图重开，命中 OPFS 缓存）：ES 读盘 10 ms + 装载 9 ms = **19 ms**，
+D 读盘 6 ms + 装载 27 ms = **33 ms**。首帧之后 1.2 s 在后台重建 worker，供放大时按
+新缩放重算几何。
 
-- 主线程长任务从 ~0.9–1.4 s 降到 0–1 条 ≤54 ms（`load_pack` 的解包 + 上传 + 首帧提交；多数运行连 50 ms
-  阈值都碰不到），加载期 rAF 基本满帧
-  （maxGap 17–33 ms，对比同步路径的 900–1350 ms 单帧）。
-- 端到端 `totalMs` 与同步路径基本持平（D 912 vs 906 ms，ES 1,374 vs 1,361 ms）：省下来的只是「主线程被占住」
-  这件事，解析总量不变；`chunks` 阶段含 `header_for` 的 core 分位窗口（D ~300 ms，原先也在主线程上，只是
-  记在别的阶段里），现在一并挪到 worker。
+历史对照（2026-12-08 之前，1° 角上限口径，主线程同步 `load_dwg` 一条链）：
+D 906 ms、ES 1,361 ms；改成 worker 路径后 D 865 ms、ES 1,316 ms。那一版省下的只是
+「主线程被占住」，解析总量不变；现在是把解析总量本身降下来了。
+
 - 加载中派发真实滚轮/拖拽：D 10 个事件、ES 16 个事件被主线程立刻处理（最坏处理延迟 28 ms / 66 ms，
   含 CDP 往返，worker 解析期间页面照常响应）；加载态文案显示 `解码 DWG / 展开几何 / 分块 / 打包 / 上传 GPU + 百分比`，
   `globalThis.__shiliuCadLoad = {phase, pct, elapsedMs, worker}` 供外部观察，图层就绪后才撤掉。
 
 ### 帧时间（同一相机，.cads 输入 vs DWG 直解）
+
+> 下表是 2026-12-02 的 1° 角上限口径（D 343 万段 / ES 501 万段）。当前口径下同一
+> 相机段数降到 353,981 / 765,521，D 图帧时间 12.72 ms → **2.32 ms**（pan 13.32 → 2.50 ms），
+> 段缓冲 82.4 MB → 8.5 MB。帧时间仍与实例数线性，系数约 2.4 ns/实例 + 2.5 ms 固定开销。
 
 | 图 | 相机 | 剔除 | 本帧段数 | draw | .cads GPU p50/p95 | DWG GPU p50/p95 |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
@@ -351,7 +358,7 @@ fills 2,612，worker 解析 865 ms，主线程 `loadMs` **28 ms**，首帧 ready
 截图：`/tmp/preview/view-dark-{initial,zoom,legend,fit,touch}.png`、`/tmp/preview/view-light-initial.png`
 （图例表中文可读），结果 JSON `/tmp/preview/view-result.json`。
 
-### 8 图验收（worker 路径，`tools/worker-batch.sh`）
+### 8 图验收（worker 路径，`tools/worker-batch.sh`，2026-12-02 口径）
 
 8 张 `~/示例文件/*.dwg` 逐张过 `/shiliu-cad/view?theme=dark&src=user:<文件名>`，全部
 `worker:true` 出图不崩；截图与明细在 `/tmp/wasm-worker/<label>.{png,json}`，汇总 `/tmp/wasm-worker/summary.json`。

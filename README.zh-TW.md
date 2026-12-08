@@ -23,7 +23,7 @@
 - **Worker 解析**——解碼 / 展開 / 分塊在 module worker 中執行；主執行緒只負責上傳與渲染，因此大型圖面載入期間頁面仍保持可互動
 - **分塊場景**——`.cads` v3 格式把圖面切成 64×64 個分塊，平移／縮放只以逐塊剔除的方式重繪，不必把整頁重新點陣化
 - **選取與量測**——點擊線段即可高亮（Shift/Cmd 可累加，最多 64 個）；以 `Alt`/`Option` 點擊兩個點可讀出距離與方位角；`Esc` 清除
-- **精簡的 dist**——wasm 二進位檔約 3.6 MB（gzip 後約 1.1 MB）；5M 段的圖面在 Apple M5 上以 1440×940 渲染約需 14 ms
+- **精簡的 dist**——wasm 二進位檔約 3.6 MB（gzip 後約 1.1 MB）；35 萬段的圖面在 Apple M5 上以 1440×940 渲染約需 2.3 ms（細分按視口精度出圖，已無固定角下限）
 - **極簡 API**——`mountCAD(el, options?)` 掛載檢視器；`probe(base?)` 讀取 dist 清單
 
 ## 效能（M5 / Metal，1440×940，真實圖面）
@@ -118,7 +118,7 @@ CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
 - DWG 涵蓋 R2004 與 R2010 容器家族（AC1018 / AC1024）。
 - DXF 的 SPLINE、3DFACE、IMAGE/外部參考、獨立實體 ELLIPSE 與 SHX 字型尚未繪製；剖面線圖案填滿以 45° 解析式繪製。
 - DWG 檔案中參照外部光柵檔案的 `Image` 實體不會繪製（點陣圖資料位於 DWG 之外）。
-- 單一場景受 wasm32 位址空間限制；5M 段的測試圖面是目前測過最大的圖面。
+- 單一場景受 wasm32 位址空間限制；細分按視口精度出圖後，實測 7 張真圖裡段數最多的 ES 為 76.6 萬段（wasm 堆峰值 60.9 MB）。
 
 ## 授權
 

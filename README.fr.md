@@ -36,8 +36,8 @@ Zoom sur un plan d'étage : un segment sélectionné est mis en évidence, et de
 - **Sélection et mesure** — cliquez sur un segment pour le mettre en évidence (Shift/Cmd
   complète la sélection, jusqu'à 64) ; un clic `Alt`/`Option` sur deux points lit la distance
   et le gisement ; `Esc` efface la sélection
-- **dist compact** — le binaire wasm fait ~3.6 MB (≈1.1 MB gzip) ; un dessin de 5M segments se
-  rend en ~14 ms en 1440×940 sur un Apple M5
+- **dist compact** — le binaire wasm fait ~3.6 MB (≈1.1 MB gzip) ; un dessin de 350 K segments se
+  rend en ~2,3 ms en 1440×940 sur un Apple M5
 - **API minuscule** — `mountCAD(el, options?)` monte le visualiseur ; `probe(base?)` lit le
   manifeste du dist
 
@@ -145,8 +145,9 @@ CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
   pas encore dessinés ; les motifs de hachures sont dessinés de façon analytique à 45°.
 - Les entités `Image` des fichiers DWG qui référencent des fichiers raster externes ne sont pas
   dessinées (les données bitmap vivent en dehors du DWG).
-- Une scène unique est limitée par l'espace d'adressage wasm32 ; la fixture de 5M segments est
-  le plus grand dessin testé.
+- Une scène unique est limitée par l'espace d'adressage wasm32. Les segments sont produits à la
+  précision du viewport : sur les sept plans réels mesurés, le plus gros (ES) n'en produit que
+  766 K, avec un pic de tas wasm de 60,9 Mo.
 
 ## Licence
 

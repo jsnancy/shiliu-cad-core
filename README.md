@@ -32,8 +32,8 @@ clicks print the measured distance and bearing. `Esc` clears both.
   pan/zoom only redraws through per-chunk culling instead of re-rasterizing the page
 - **Pick and measure** — click a segment to highlight it (Shift/Cmd adds to the set, up
   to 64); `Alt`/`Option` click two points to read distance and bearing; `Esc` clears
-- **Small dist** — the wasm binary is ~3.6 MB (≈1.1 MB gzip); a 5M-segment drawing
-  renders in ~14 ms at 1440×940 on an Apple M5
+- **Small dist** — the wasm binary is ~3.6 MB (≈1.1 MB gzip); a 350K-segment drawing
+  renders in ~2.3 ms at 1440×940 on an Apple M5
 - **Tiny API** — `mountCAD(el, options?)` mounts the viewer; `probe(base?)` reads the
   dist manifest
 
@@ -139,8 +139,9 @@ CADS_WEB_SAMPLE_DWG=/path/to/drawing.dwg ./crates/cads-web/tools/pack-dist.sh
   drawn yet; hatch pattern fills are drawn analytically at 45°.
 - `Image` entities inside DWG files that reference external raster files are not drawn
   (the bitmap data lives outside the DWG).
-- A single scene is bounded by the wasm32 address space; the 5M-segment fixture is the
-  largest drawing tested.
+- A single scene is bounded by the wasm32 address space. Segments are produced at viewport
+  precision, so among the seven real drawings measured the largest (ES) yields 766K
+  segments with a 60.9 MB wasm heap peak.
 
 ## License
 
