@@ -1,8 +1,8 @@
 //! 最小细分器：把 4 类实体几何离散成 .cads 的 24B 线段。
 //!
-//! 圆弧/圆按弦高容差细分（`chord_tolerance`，世界单位），并设离散角上限
-//! （圆弧/凸度弧 3°、圆 5°）保证大半径曲线不因容差过松而出现明显折线；
-//! 两个条件取更细者。LWPOLYLINE 的 bulge 段（bulge=tan(θ/4)）单独展开。
+//! 圆弧/圆按弦高容差细分（`chord_tolerance`，世界单位），段数由「弦高误差 ≤ 容差」
+//! 唯一决定：`step = 2·acos(1 − tol/r)`。容差为 0 或半径退化时退化成单段。
+//! LWPOLYLINE 的 bulge 段（bulge=tan(θ/4)）单独展开。
 //!
 //! 坐标：在 OCS 平面内离散，再逐点用 arbitrary-axis 变换到 WCS（XY 投影）。
 //! 颜色：真彩色优先；BYLAYER/BYBLOCK 暂用白色（图层表取色不在本阶段）。
@@ -15,10 +15,11 @@ use crate::entities::{EntityColor, EntityGeom, EntityKind, Geometry};
 pub const DEFAULT_CHORD_TOLERANCE: f64 = 0.5;
 /// 单条曲线（圆/弧/凸度弧）的段数上限，防止异常半径导致巨量段。
 pub const MAX_SEGMENTS_PER_CURVE: usize = 4096;
-/// 圆弧/凸度弧的离散角上限（3°，与参考实现密度一致）。
-const ARC_STEP_LIMIT: f64 = 1.0 * PI / 180.0;
-/// 圆的离散角上限（5°；参考实现固定 72 段 = 5°）。
-const CIRCLE_STEP_LIMIT: f64 = 1.0 * PI / 180.0;
+/// 屏幕空间容差（像素）：`scale` 指定时，世界容差 = `SCREEN_TOLERANCE_PX / scale`。
+///
+/// 0.35px 是细线在亚像素抗锯齿下仍看不出折线的阈值；总览时它自动放大成几十个
+/// 世界单位，让大半径圆弧只出几段——这正是视口相关细分的收益来源。
+pub const SCREEN_TOLERANCE_PX: f64 = 0.35;
 
 /// 细分参数。
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +32,9 @@ pub struct TessOptions {
     pub adaptive: bool,
     /// 虚线图案的世界单位缩放（自适应阶段按 bbox/500 估计 LTSCALE）。
     pub dash_scale: f64,
+    /// 屏幕缩放（设备像素 / 世界单位）。大于 0 时改为屏幕空间容差
+    /// `SCREEN_TOLERANCE_PX / scale`，忽略 `chord_tolerance`；0 表示用 `chord_tolerance`。
+    pub scale: f64,
 }
 
 impl Default for TessOptions {
@@ -41,6 +45,7 @@ impl Default for TessOptions {
             reference_bulge: false,
             adaptive: true,
             dash_scale: 1.0,
+            scale: 0.0,
         }
     }
 }
@@ -58,22 +63,42 @@ pub struct TessStats {
     pub segments_by_kind: [usize; 4],
 }
 
-/// 细分一段曲线时的角度步长。
-fn step_angle(radius: f64, tolerance: f64, limit: f64) -> f64 {
-    let chord_step = if radius > 0.0 && tolerance > 0.0 {
-        let ratio = (1.0 - tolerance / radius).clamp(-1.0, 1.0);
-        2.0 * ratio.acos()
+/// 把「世界单位容差」换算成实际使用的容差。
+///
+/// `scale > 0` 时用屏幕空间容差（0.35px 对应的世界长度），否则用调用方给的绝对值。
+#[inline]
+fn world_tolerance(options: &TessOptions) -> f64 {
+    if options.scale > 0.0 {
+        SCREEN_TOLERANCE_PX / options.scale
     } else {
-        limit
-    };
-    chord_step.min(limit).max(1e-9)
+        options.chord_tolerance
+    }
 }
 
-fn segment_count(span: f64, radius: f64, tolerance: f64, limit: f64, max_segments: usize) -> usize {
+/// 细分一段曲线时的角度步长：由弦高容差唯一决定。
+///
+/// `tol >= 2r` 时整个曲线退化到不足一段，返回 `TAU`（单段），避免出现负数或
+/// 巨大段数；容差为 0 或半径非正时同样退化为单段。
+fn step_angle(radius: f64, tolerance: f64) -> f64 {
+    if radius <= 0.0 || !radius.is_finite() {
+        return TAU;
+    }
+    if tolerance <= 0.0 || !tolerance.is_finite() {
+        // 容差为 0 表示「尽量细」，交给 max_segments 兜底。
+        return TAU;
+    }
+    let ratio = 1.0 - tolerance / radius;
+    if ratio <= -1.0 {
+        return TAU;
+    }
+    2.0 * ratio.clamp(-1.0, 1.0).acos()
+}
+
+fn segment_count(span: f64, radius: f64, tolerance: f64, max_segments: usize) -> usize {
     if !span.is_finite() || span <= 0.0 || !radius.is_finite() || radius <= 0.0 {
         return 1;
     }
-    let step = step_angle(radius, tolerance, limit);
+    let step = step_angle(radius, tolerance);
     let count = (span / step).ceil();
     if !count.is_finite() {
         return 1;
@@ -163,6 +188,32 @@ fn arc_points(
     pts
 }
 
+/// 一条 bulge 弧的圆心/半径/起始角/扫角（bulge = tan(θ/4)）。
+///
+/// 弦退化（两点重合、bulge≈0）时返回 `None`，调用方按直线处理。
+fn bulge_circle(p1: [f64; 2], p2: [f64; 2], bulge: f64) -> Option<([f64; 2], f64, f64, f64)> {
+    let theta = 4.0 * bulge.atan();
+    let chord = ((p2[0] - p1[0]).powi(2) + (p2[1] - p1[1]).powi(2)).sqrt();
+    if chord < 1e-12 || theta.abs() < 1e-12 || !theta.is_finite() {
+        return None;
+    }
+    let half = (theta.abs() / 2.0).sin();
+    if half.abs() < 1e-12 {
+        return None;
+    }
+    let radius = chord / (2.0 * half);
+    let mid = [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5];
+    let dist = (radius * radius - chord * chord / 4.0).max(0.0).sqrt();
+    let (mut nx, mut ny) = (-(p2[1] - p1[1]) / chord, (p2[0] - p1[0]) / chord);
+    if bulge < 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+    let center = [mid[0] + nx * dist, mid[1] + ny * dist];
+    let a0 = (p1[1] - center[1]).atan2(p1[0] - center[0]);
+    Some((center, radius, a0, theta))
+}
+
 /// 把一条 bulge 弧展开成线段（bulge = tan(θ/4)）。
 #[allow(clippy::too_many_arguments)]
 fn bulge_arc(
@@ -178,26 +229,10 @@ fn bulge_arc(
     stats: &mut TessStats,
 ) {
     let theta = 4.0 * bulge.atan();
-    let chord = ((p2[0] - p1[0]).powi(2) + (p2[1] - p1[1]).powi(2)).sqrt();
-    if chord < 1e-12 || theta.abs() < 1e-12 || !theta.is_finite() {
+    let Some((center, radius, a0, _)) = bulge_circle(p1, p2, bulge) else {
         push_segment(out, stats, EntityKind::LwPolyline, p1, p2, color, width);
         return;
-    }
-    let half = (theta.abs() / 2.0).sin();
-    if half.abs() < 1e-12 {
-        push_segment(out, stats, EntityKind::LwPolyline, p1, p2, color, width);
-        return;
-    }
-    let radius = chord / (2.0 * half);
-    let mid = [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5];
-    let dist = (radius * radius - chord * chord / 4.0).max(0.0).sqrt();
-    let (mut nx, mut ny) = (-(p2[1] - p1[1]) / chord, (p2[0] - p1[0]) / chord);
-    if bulge < 0.0 {
-        nx = -nx;
-        ny = -ny;
-    }
-    let center = [mid[0] + nx * dist, mid[1] + ny * dist];
-    let a0 = (p1[1] - center[1]).atan2(p1[0] - center[0]);
+    };
     // 默认按数学上的小弧处理；`reference_bulge` 仅用于复现参考实现的负
     // bulge 大弧行为，方便与外部导出做逐段对照，不用于正常直出。
     let sweep = if options.reference_bulge && theta < 0.0 {
@@ -205,7 +240,7 @@ fn bulge_arc(
     } else {
         theta
     };
-    let count = segment_count(sweep.abs(), radius, options.chord_tolerance, ARC_STEP_LIMIT, options.max_segments);
+    let count = segment_count(sweep.abs(), radius, world_tolerance(&options), options.max_segments);
     let mut prev = wcs_xy([p1[0], p1[1], elevation], normal);
     for i in 1..=count {
         let angle = a0 + sweep * (i as f64) / (count as f64);
@@ -238,7 +273,7 @@ pub fn tessellate_with_stats(entities: &[EntityGeom], options: TessOptions) -> (
                 if *radius <= 0.0 || !radius.is_finite() {
                     continue;
                 }
-                let count = segment_count(TAU, *radius, options.chord_tolerance, CIRCLE_STEP_LIMIT, max_segments);
+                let count = segment_count(TAU, *radius, world_tolerance(&options), max_segments);
                 let pts = arc_points(*center, *radius, 0.0, TAU, count, normal);
                 for w in pts.windows(2) {
                     push_segment(&mut out, &mut stats, kind, w[0], w[1], color, 0.0);
@@ -258,7 +293,7 @@ pub fn tessellate_with_stats(entities: &[EntityGeom], options: TessOptions) -> (
                     push_segment(&mut out, &mut stats, kind, a, a, color, 0.0);
                     continue;
                 }
-                let count = segment_count(span, *radius, options.chord_tolerance, ARC_STEP_LIMIT, max_segments);
+                let count = segment_count(span, *radius, world_tolerance(&options), max_segments);
                 let pts = arc_points(*center, *radius, *start_angle, span, count, normal);
                 for w in pts.windows(2) {
                     push_segment(&mut out, &mut stats, kind, w[0], w[1], color, 0.0);
@@ -290,6 +325,159 @@ pub fn tessellate_with_stats(entities: &[EntityGeom], options: TessOptions) -> (
         }
     }
     (out, stats)
+}
+
+/// WCS XY 平面上的累积包围盒。
+#[derive(Debug, Clone, Copy)]
+struct Extent {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    any: bool,
+}
+
+impl Default for Extent {
+    fn default() -> Self {
+        Self {
+            min_x: f64::INFINITY,
+            min_y: f64::INFINITY,
+            max_x: f64::NEG_INFINITY,
+            max_y: f64::NEG_INFINITY,
+            any: false,
+        }
+    }
+}
+
+impl Extent {
+    fn push(&mut self, p: [f64; 2]) {
+        // 与 `push_segment` 的过滤口径一致：NaN/无穷与 1e9 级垃圾坐标不参与包围盒。
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return;
+        }
+        if p[0].abs() > 1e9 || p[1].abs() > 1e9 {
+            return;
+        }
+        self.any = true;
+        self.min_x = self.min_x.min(p[0]);
+        self.min_y = self.min_y.min(p[1]);
+        self.max_x = self.max_x.max(p[0]);
+        self.max_y = self.max_y.max(p[1]);
+    }
+
+    /// 一段圆弧（OCS 圆心 + 半径 + 起始角 + 有符号扫角）的极值点。
+    ///
+    /// 取两个端点与落在弧内的 4 个象限点：圆在 OCS→WCS 的正交变换下仍是圆，
+    /// 这 6 个点足以精确给出 AABB（细分折线是内接多边形，其包围盒只比解析
+    /// 包围盒小 `r·(1-cos(step/2))`，1° 步长时约为 3.8e-5·r）。
+    fn arc(&mut self, center: [f64; 3], radius: f64, start: f64, span: f64, normal: [f64; 3]) {
+        if !radius.is_finite() || radius <= 0.0 {
+            return;
+        }
+        self.push(wcs_xy(
+            [center[0] + radius * start.cos(), center[1] + radius * start.sin(), center[2]],
+            normal,
+        ));
+        let end = start + span;
+        self.push(wcs_xy(
+            [center[0] + radius * end.cos(), center[1] + radius * end.sin(), center[2]],
+            normal,
+        ));
+        for k in 0..4 {
+            let angle = k as f64 * PI / 2.0;
+            let rel = (angle - start).rem_euclid(TAU);
+            let within = if span >= 0.0 {
+                rel <= span + 1e-12
+            } else {
+                (TAU - rel).rem_euclid(TAU) <= -span + 1e-12
+            };
+            if within {
+                self.push(wcs_xy(
+                    [center[0] + radius * angle.cos(), center[1] + radius * angle.sin(), center[2]],
+                    normal,
+                ));
+            }
+        }
+    }
+
+    fn finish(self) -> Option<[f64; 4]> {
+        if !self.any {
+            None
+        } else {
+            Some([self.min_x, self.min_y, self.max_x, self.max_y])
+        }
+    }
+}
+
+/// 单条实体在 WCS XY 平面上的解析包围盒（不细分）。
+///
+/// 与 [`tessellate`] 走同一套 OCS→WCS 变换与几何参数，因此与细分后段端点
+/// 的包围盒一致（差异只有内接多边形的弦高，1° 步长下是 3.8e-5·r 量级）。
+/// 自适应展开用它代替"先真实细分一遍求 bbox"，把第一趟的开销从
+/// O(段数) 降到 O(图元数)。
+pub fn entity_bounds(entity: &EntityGeom) -> Option<[f64; 4]> {
+    let normal = entity.extrusion;
+    let mut acc = Extent::default();
+    match &entity.raw_geometry {
+        Geometry::Line { start, end } => {
+            acc.push(wcs_xy(*start, normal));
+            acc.push(wcs_xy(*end, normal));
+        }
+        Geometry::Circle { center, radius } => {
+            acc.arc(*center, *radius, 0.0, TAU, normal);
+        }
+        Geometry::Arc { center, radius, start_angle, end_angle } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return None;
+            }
+            let mut span = (end_angle - start_angle) % TAU;
+            if span < 0.0 {
+                span += TAU;
+            }
+            if !span.is_finite() || span <= 1e-12 {
+                // 退化圆弧：细分端也会退化成 1 段零长段，这里给同一个点。
+                acc.push(wcs_xy(
+                    [
+                        center[0] + radius * start_angle.cos(),
+                        center[1] + radius * start_angle.sin(),
+                        center[2],
+                    ],
+                    normal,
+                ));
+            } else {
+                acc.arc(*center, *radius, *start_angle, span, normal);
+            }
+        }
+        Geometry::LwPolyline { vertices, bulges, closed, elevation, .. } => {
+            let n = vertices.len();
+            if n == 0 {
+                return None;
+            }
+            let count = if *closed { n } else { n.saturating_sub(1) };
+            for i in 0..count {
+                let p1 = vertices[i];
+                let p2 = vertices[(i + 1) % n];
+                if p1 == p2 {
+                    continue;
+                }
+                let bulge = bulges.get(i).copied().unwrap_or(0.0);
+                match bulge_circle(p1, p2, bulge) {
+                    Some((center, radius, a0, sweep)) => acc.arc(
+                        [center[0], center[1], *elevation],
+                        radius,
+                        a0,
+                        sweep,
+                        normal,
+                    ),
+                    None => {
+                        acc.push(wcs_xy([p1[0], p1[1], *elevation], normal));
+                        acc.push(wcs_xy([p2[0], p2[1], *elevation], normal));
+                    }
+                }
+            }
+        }
+    }
+    acc.finish()
 }
 
 /// 细分全部实体（只要线段）。
@@ -350,10 +538,10 @@ mod tests {
     #[test]
     fn circle_stays_on_radius_and_meets_chord_tolerance() {
         let g = Geometry::Circle { center: [0.0, 0.0, 0.0], radius: 10.0 };
-        let opts = TessOptions { chord_tolerance: 0.5, max_segments: 4096, reference_bulge: false, adaptive: false, dash_scale: 1.0 };
+        let opts = TessOptions { chord_tolerance: 0.5, max_segments: 4096, reference_bulge: false, adaptive: false, dash_scale: 1.0, scale: 0.0 };
         let segs = tessellate(&[entity(EntityKind::Circle, g.clone(), g)], opts);
-        // 圆：1° 上限 → 360 段。
-        assert_eq!(segs.len(), 360);
+        // 段数只由弦高容差决定：r=10、tol=0.5 → step = 2·acos(0.95) ≈ 0.635rad → 10 段。
+        assert_eq!(segs.len(), 10);
         for s in &segs {
             for p in [[s.x0, s.y0], [s.x1, s.y1]] {
                 let r = ((p[0] as f64).powi(2) + (p[1] as f64).powi(2)).sqrt();
@@ -371,8 +559,8 @@ mod tests {
     fn quarter_arc_spans_expected_angles() {
         let g = Geometry::Arc { center: [0.0, 0.0, 0.0], radius: 10.0, start_angle: 0.0, end_angle: PI / 2.0 };
         let segs = tessellate(&[entity(EntityKind::Arc, g.clone(), g)], TessOptions::default());
-        // 90° / 1° = 90 段。
-        assert_eq!(segs.len(), 90);
+        // 弦高容差 0.5、r=10 → step = 2·acos(0.95) ≈ 0.635rad；90° 弧 → ceil(1.571/0.635) = 3 段。
+        assert_eq!(segs.len(), 3);
         let first = segs.first().unwrap();
         let last = segs.last().unwrap();
         assert!((first.x0 - 10.0).abs() < 1e-4 && first.y0.abs() < 1e-4);

@@ -18,12 +18,16 @@ fn sample(name: &str) -> PathBuf {
 }
 
 /// 8 个样图的黄金统计：(文件名, 实体数, LINE, ARC, CIRCLE, LWPOLYLINE, 段数)。
+///
+/// 段数由 `TessOptions::default()` 的弦高容差（0.5 世界单位）唯一决定。此前实现另有
+/// 1°/3° 离散角上限，会覆盖容差、让每个圆恒为 360 段；该上限已移除（见 tess.rs），
+/// 因此下列段数比旧值小 3–54 倍。实体数与各类型计数未变。
 const GOLDEN: &[(&str, usize, usize, usize, usize, usize, usize)] = &[
-    ("AC-02-D_t8.dwg", 67_998, 50_709, 4_233, 874, 12_182, 1_414_794),
-    ("AC-02-ES_t8.dwg", 11_983, 7_524, 96, 20, 4_343, 65_916),
-    ("AC-02-M_t8.dwg", 7_973, 5_035, 196, 65, 2_677, 150_742),
-    ("AC-02-N_t8.dwg", 790, 557, 41, 19, 173, 20_781),
-    ("DG9洞门加固4种布桩.dwg", 497, 235, 5, 154, 103, 60_563),
+    ("AC-02-D_t8.dwg", 67_998, 50_709, 4_233, 874, 12_182, 169_232),
+    ("AC-02-ES_t8.dwg", 11_983, 7_524, 96, 20, 4_343, 22_420),
+    ("AC-02-M_t8.dwg", 7_973, 5_035, 196, 65, 2_677, 32_429),
+    ("AC-02-N_t8.dwg", 790, 557, 41, 19, 173, 2_312),
+    ("DG9洞门加固4种布桩.dwg", 497, 235, 5, 154, 103, 1_119),
     (
         "cityD-ics.dwg",
         10_093,
@@ -79,20 +83,20 @@ fn ac1024_direct_cads_header_chunks_and_segments() {
     let expanded = scene.expand(ExpandOptions::default());
     let strokes = expanded.segments.clone();
     let bounds = tess::bounds_of(&strokes).expect("bounds");
-    assert_eq!(strokes.len(), 3_431_058);
+    assert_eq!(strokes.len(), 353_266);
 
     let out = std::env::temp_dir().join("dwg_rs_ac02d_export.cads");
     let stats = cads::write_segments(&out, &strokes, bounds).expect("write cads");
     assert_eq!(stats.chunks, 252);
-    assert_eq!(stats.segs, 3_431_058);
-    assert_eq!(stats.bytes, 82_355_536);
+    assert_eq!(stats.segs, 353_266);
+    assert_eq!(stats.bytes, 8_488_528);
 
     let cads = cads::Cads::open(&out).expect("open cads");
     assert_eq!(cads.header.version, 3);
     assert_eq!(cads.header.chunk_count, 252);
     assert_eq!(cads.header.data_off, 64 + 40 * 252);
     let total: u32 = cads.chunks.iter().map(|c| c.segs).sum();
-    assert_eq!(total, 3_431_058);
+    assert_eq!(total, 353_266);
     // 每个 chunk 的段偏移必须连续且不越界。
     let mut cursor = 0u64;
     for c in &cads.chunks {
@@ -158,12 +162,17 @@ fn line_coordinates_and_arc_radius_are_preserved() {
 }
 
 /// 8 个样图模型空间展开后的黄金统计：(文件名, 展开实体数, LINE, ARC, CIRCLE, LWPOLYLINE, 段数)。
+///
+/// `expand` 走自适应路径：容差 = bbox 对角线 / 2000（等效「总览 1px」）。此前实现有
+/// 1° 离散角上限把容差完全盖住，每个圆恒为 360 段；移除后段数由容差决定，
+/// 曲线密集的图段数显著下降（D 9.7×、ES 6.5×、M 5.7×、DG9 41×），纯直线图（N）不变。
+/// 展开实体数与各类型计数未变。
 const GOLDEN_EXPANDED: &[(&str, usize, usize, usize, usize, usize, usize)] = &[
-    ("AC-02-D_t8.dwg", 165_474, 123_866, 14_205, 2_829, 24_574, 3_431_058),
-    ("AC-02-ES_t8.dwg", 407_375, 231_455, 22_851, 9, 153_060, 5_009_197),
-    ("AC-02-M_t8.dwg", 13_977, 9_085, 680, 284, 3_928, 319_516),
+    ("AC-02-D_t8.dwg", 165_474, 123_866, 14_205, 2_829, 24_574, 353_266),
+    ("AC-02-ES_t8.dwg", 407_375, 231_455, 22_851, 9, 153_060, 765_520),
+    ("AC-02-M_t8.dwg", 13_977, 9_085, 680, 284, 3_928, 56_093),
     ("AC-02-N_t8.dwg", 210, 151, 0, 0, 59, 331),
-    ("DG9洞门加固4种布桩.dwg", 844, 524, 30, 154, 136, 64_896),
+    ("DG9洞门加固4种布桩.dwg", 844, 524, 30, 154, 136, 1_560),
     (
         "cityD-ics.dwg",
         10_726,

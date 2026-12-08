@@ -248,6 +248,17 @@ pub fn drawing_codepage(data: &[u8]) -> u16 {
 
 /// 解码全部 4 类实体与 INSERT 块参照（阶段六块展开用）。
 pub fn decode_scene(data: &[u8]) -> io::Result<SceneData> {
+    Ok(decode_scene_parts(data)?.0)
+}
+
+/// 同 [`decode_scene`]，但把解码过程中已装配好的对象表一并返回。
+///
+/// 对象段（`AcDb:AcDbObjects`）解压与对象头扫描是大图解码的主要开销之一
+/// （D 图 27.8ms + 2.0ms）。`Scene::decode` 还需要同一张对象表解析线型，
+/// 复用它可以避免把整段压缩数据解压、扫描第二遍。
+pub fn decode_scene_parts(
+    data: &[u8],
+) -> io::Result<(SceneData, Vec<u8>, Vec<crate::objects::ObjectEntry>)> {
     let info = crate::inspect_bytes(data)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     let r2010_plus = info.version.is_r2010_plus();
@@ -410,7 +421,8 @@ pub fn decode_scene(data: &[u8]) -> io::Result<SceneData> {
         }
     }
     mark_dimension_frames(&mut dimensions, &entities, &inserts);
-    Ok(SceneData { entities, inserts, layers, texts, dimensions, fills, viewports, stats })
+    let scene = SceneData { entities, inserts, layers, texts, dimensions, fills, viewports, stats };
+    Ok((scene, objects_data, scan.entries))
 }
 
 /// 读 `AcDb:Classes` 类名表：动态类型码（>=500）的名称只能从这里取。

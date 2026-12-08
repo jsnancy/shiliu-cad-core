@@ -14,12 +14,18 @@ use crate::entities::{self, EntityColor, EntityGeom, InsertGeom, SceneData};
 use crate::linetypes::Linetype;
 use crate::tess::{self, TessOptions, TessStats};
 
+/// 「整图适配视口」时四周留的边距比例，与前端 `OVERVIEW_MARGIN` 一致。
+pub const OVERVIEW_MARGIN: f64 = 0.92;
+
 /// 展开参数。
 #[derive(Debug, Clone, Copy)]
 pub struct ExpandOptions {
     pub max_depth: usize,
     pub budget: usize,
     pub tess: TessOptions,
+    /// 视口像素尺寸 `[宽, 高]`。与 `tess.scale` 二选一：给了视口就按「整图
+    /// 适配视口」的缩放算屏幕空间容差，缺省时退回「对角线 / 2000」。
+    pub viewport: Option<[f64; 2]>,
 }
 
 impl Default for ExpandOptions {
@@ -28,6 +34,7 @@ impl Default for ExpandOptions {
             max_depth: 12,
             budget: 2_000_000,
             tess: TessOptions::default(),
+            viewport: None,
         }
     }
 }
@@ -101,6 +108,39 @@ impl SceneBounds {
         self.min_y = self.min_y.min(s.y0).min(s.y1);
         self.max_x = self.max_x.max(s.x0).max(s.x1);
         self.max_y = self.max_y.max(s.y0).max(s.y1);
+        self.count += 1;
+    }
+
+    #[inline]
+    fn add_xy(&mut self, x: f64, y: f64) {
+        let (x, y) = (x as f32, y as f32);
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        self.min_x = self.min_x.min(x);
+        self.min_y = self.min_y.min(y);
+        self.max_x = self.max_x.max(x);
+        self.max_y = self.max_y.max(y);
+    }
+
+    /// 累加一条实体在 WCS 下的解析包围盒（按块变换取四角的像）。
+    ///
+    /// 与逐段累加等价：仿射变换把 AABB 映射成平行四边形，四角即其 AABB。
+    fn add_aabb(&mut self, bounds: [f64; 4], xform: &Xform, transformed: bool) {
+        if transformed {
+            for (x, y) in [
+                (bounds[0], bounds[1]),
+                (bounds[2], bounds[1]),
+                (bounds[0], bounds[3]),
+                (bounds[2], bounds[3]),
+            ] {
+                let (px, py) = xform.apply(x, y);
+                self.add_xy(px, py);
+            }
+        } else {
+            self.add_xy(bounds[0], bounds[1]);
+            self.add_xy(bounds[2], bounds[3]);
+        }
         self.count += 1;
     }
 
@@ -227,47 +267,79 @@ pub struct Scene {
 
 impl Scene {
     pub fn decode(dwg: &[u8]) -> io::Result<Self> {
-        let data = entities::decode_scene(dwg)?;
+        // 复用解码阶段已经解压的对象段与已扫描的对象头：线型表就在同一批
+        // 记录里，不再把 `AcDb:AcDbObjects` 解压 + 扫描第二遍。
+        let (data, objects, entries) = entities::decode_scene_parts(dwg)?;
         let blocks = BlockTable::build(&data);
-        let handles = crate::load_section(dwg, "AcDb:Handles")?;
-        let refs = crate::objectmap::parse_object_map(&handles)?;
-        let objects = crate::load_section(dwg, crate::OBJECTS_SECTION)?;
-        let scan = crate::objects::scan_objects(&objects, &refs, true)?;
-        let linetypes = crate::linetypes::parse_linetypes(&objects, &scan.entries);
+        let linetypes = crate::linetypes::parse_linetypes(&objects, &entries);
         Ok(Self { data, blocks, linetypes })
     }
 
     /// 模型空间展开：只从 entmode=2 的实体/INSERT 出发。
     ///
-    /// 自适应容差开启时先展开一次求整体 bbox，再按 bbox 对角线 / 2000 重展开。
+    /// 自适应容差开启时先求整体 bbox，再按 bbox 对角线 / 2000 重展开。
     pub fn expand(&self, options: ExpandOptions) -> ExpandedScene {
         if !options.tess.adaptive {
-            return self.expand_pass(options, true).0;
+            return self.expand_pass(options, true, false).0;
         }
-        // 第一趟只累加包围盒：不保留段。旧实现第一趟会留下完整 Vec<Segment>，
-        // 与第二趟同时驻留（ES 实测 6,453 万段 = 1.5GB），是 wasm 堆峰值的主因。
-        let (first, bounds) = self.expand_pass(options, false);
+        // 第一趟只求整体 bbox，用解析包围盒、不细分。旧实现按默认容差真实
+        // 细分一遍再丢弃：段数被放大 5.5×(D)/12.9×(ES)，占展开时间的 76–88%。
+        let (first, bounds) = self.expand_pass(options, false, true);
         if bounds.is_empty() {
-            // 没有段（或全部被预算截断）：结果必然为空，但仍按旧路径取一次
-            // 完整统计，代价可忽略。
+            // 没有可画几何（空图或几何全部退化）：结果必然为空。
             return first;
         }
         let diag = bounds.diagonal();
-        let tol = (diag / 2000.0).max(1e-6);
-        if tol <= options.tess.chord_tolerance * 1.01 {
-            // 第一趟的容差已经足够：重新展开一次并保留段（小图，代价可忽略）。
-            return self.expand_pass(options, true).0;
+        // 容差的三个来源，优先级从高到低：
+        //   1. 调用方直接给屏幕缩放（放大到某个比例后重新展开）；
+        //   2. 调用方给视口像素尺寸：按「整图适配视口」算缩放，首帧即精确；
+        //   3. 都没有时退回「整图对角线 / 2000」的历史估计。
+        let scale = if options.tess.scale > 0.0 {
+            options.tess.scale
+        } else if let Some([vw, vh]) = options.viewport {
+            let (ww, wh) = (
+                f64::from(bounds.max_x) - f64::from(bounds.min_x),
+                f64::from(bounds.max_y) - f64::from(bounds.min_y),
+            );
+            if (vw > 0.0) && (vh > 0.0) && (ww > 0.0) && (wh > 0.0) {
+                (vw / ww).min(vh / wh) * OVERVIEW_MARGIN
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let tol = if scale > 0.0 {
+            (crate::tess::SCREEN_TOLERANCE_PX / scale).max(1e-6)
+        } else {
+            (diag / 2000.0).max(1e-6)
+        };
+        // 参考图纸的 LTSCALE 往往远大于 1；按整体尺度把图案放大到全图约
+        // 500 个周期，避免 1e5 级长线被 0.5 单位的图案切成几十万段。
+        let dash_scale = (diag / 2000.0).max(1.0);
+        if tol <= options.tess.chord_tolerance * 1.01
+            && (dash_scale - options.tess.dash_scale).abs() <= options.tess.dash_scale * 0.01
+        {
+            // 给出的容差与图案尺度都不比默认值更细：直接用原参数。
+            return self.expand_pass(options, true, false).0;
         }
         let mut adaptive = options;
         adaptive.tess.chord_tolerance = tol;
-        // 参考图纸的 LTSCALE 往往远大于 1；按整体尺度把图案放大到全图约
-        // 500 个周期，避免 1e5 级长线被 0.5 单位的图案切成几十万段。
-        adaptive.tess.dash_scale = (diag / 2000.0).max(1.0);
-        self.expand_pass(adaptive, true).0
+        adaptive.tess.dash_scale = dash_scale;
+        self.expand_pass(adaptive, true, false).0
     }
 
-    /// 一趟展开。`store` 为假时只累加包围盒与统计，不保留段（内存 O(1)）。
-    fn expand_pass(&self, options: ExpandOptions, store: bool) -> (ExpandedScene, SceneBounds) {
+    /// 一趟展开。
+    ///
+    /// `store` 为假时不保留段；`bbox_only` 为真时只用解析包围盒、完全跳过
+    /// 细分（段数为 0），供自适应展开的第一趟使用。
+    fn expand_pass(
+        &self,
+        options: ExpandOptions,
+        store: bool,
+        bbox_only: bool,
+    ) -> (ExpandedScene, SceneBounds) {
+        debug_assert!(!(store && bbox_only), "保留段的展开不能同时跳过细分");
         let mut out = ExpandedScene::default();
         out.stats.block_count = self.blocks.block_count();
         out.stats.model_entities = self.data.entities.iter().filter(|e| e.space == 2).count();
@@ -295,6 +367,7 @@ impl Scene {
                 tess: TessStats::default(),
                 insert_blocks: &insert_blocks,
                 store,
+                bbox_only,
                 segments: 0,
                 bounds: SceneBounds::default(),
             };
@@ -346,8 +419,10 @@ struct ExpandState<'a> {
     tess: TessStats,
     /// INSERT 引用过的块句柄（DIMENSION 匿名块去重）。
     insert_blocks: &'a HashSet<u64>,
-    /// 是否保留段数据；为假时只累加 `bounds`（第一趟求 bbox 用）。
+    /// 是否保留段数据；为假时只累加 `bounds`。
     store: bool,
+    /// 只用解析包围盒、跳过细分（自适应展开第一趟）。
+    bbox_only: bool,
     segments: usize,
     bounds: SceneBounds,
 }
@@ -366,6 +441,16 @@ impl ExpandState<'_> {
             return;
         }
         self.budget -= 1;
+        if self.bbox_only {
+            let kind = self.scene.entities[index].kind;
+            if let Some(bounds) = tess::entity_bounds(&self.scene.entities[index]) {
+                self.bounds.add_aabb(bounds, xform, transformed);
+            }
+            self.tess.entities += 1;
+            self.tess.entities_by_kind[kind_index(kind)] += 1;
+            self.note_depth(depth);
+            return;
+        }
         let entity = &self.scene.entities[index];
         let mut resolved = entity.clone();
         resolved.color = self.resolve_color(entity.color, entity.layer, inherited);
