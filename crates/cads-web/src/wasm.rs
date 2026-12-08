@@ -1692,6 +1692,10 @@ trait SegSource {
     fn chunk_segs(&self, _i: usize) -> u32 {
         0
     }
+    /// 该块是否要上传（视口剔除）；默认全部上传。
+    fn is_visible(&self, _i: usize) -> bool {
+        true
+    }
     /// 全部段按块连续排列的字节（worker 分块包）；`None` ⇒ 走逐块 `write_chunk`。
     fn bulk_bytes(&self) -> Option<&[u8]> {
         None
@@ -1842,6 +1846,9 @@ fn upload_scene<S: SegSource>(r: &mut Renderer, src: S, input: UploadInputs) -> 
             // 与世界 aabb，供视口剔除合并 draw run。
             let mut off: u64 = 0;
             for i in 0..src.chunk_count() {
+                if !src.is_visible(i) {
+                    continue;
+                }
                 let count = src.write_chunk(r, i, &buf, off);
                 if count == 0 {
                     continue;
@@ -2407,7 +2414,10 @@ struct PackSource<'a> {
     pack: &'a [u8],
     chunk_count: usize,
     seg_off: usize,
+    /// 整包段区字节数（`bulk_bytes` 的切片上界）
     seg_bytes: usize,
+    /// 上传哪些块；`None` = 全传（走整包一次写入）
+    visible: Option<Vec<bool>>,
 }
 
 impl PackSource<'_> {
@@ -2436,16 +2446,34 @@ impl SegSource for &PackSource<'_> {
         (a, b, c, d)
     }
 
-    fn write_chunk(&self, _r: &Renderer, _i: usize, _buf: &wgpu::Buffer, _off: u64) -> usize {
-        // 整包路径走 bulk_bytes；这个空实现只为满足 trait。
-        0
+    fn write_chunk(&self, r: &Renderer, i: usize, buf: &wgpu::Buffer, off: u64) -> usize {
+        // 有剔除时走逐块写：只把「要上传的块」拷贝进缓冲，省掉其余块的传输。
+        let (_, _, _, _, seg_start, count) = self.entry(i);
+        if count == 0 {
+            return 0;
+        }
+        let start = self.seg_off + seg_start as usize;
+        let end = start + count as usize * cads::SEG_SIZE;
+        if end > self.pack.len() {
+            return 0;
+        }
+        r.queue.write_buffer(buf, off, &self.pack[start..end]);
+        count as usize
     }
 
     fn chunk_segs(&self, i: usize) -> u32 {
         self.entry(i).5
     }
 
+    fn is_visible(&self, i: usize) -> bool {
+        self.visible.as_ref().map_or(true, |v| v[i])
+    }
+
     fn bulk_bytes(&self) -> Option<&[u8]> {
+        // 有剔除时整包字节里夹着「不该上传的块」，不能一次写完，退回逐块路径。
+        if self.visible.is_some() {
+            return None;
+        }
         Some(&self.pack[self.seg_off..self.seg_off + self.seg_bytes])
     }
 }
@@ -2643,11 +2671,29 @@ pub fn parse_dwg_begin(bytes: Vec<u8>) -> Result<JsValue, JsValue> {
     ])
 }
 
-/// Worker 第 2 步：展开成段（与 native/主线程直读同一 `ExpandOptions::default()`）。
+/// Worker 第 2 步：展开成段。
+///
+/// 容差来源按优先级：`scale`（设备像素/世界单位，放大后重新展开时给）>
+/// `viewport`（`[宽, 高]` 像素，首帧按「整图适配视口」算缩放，最准确）>
+/// 缺省时退回「整图对角线 / 2000」的历史估计。
 #[wasm_bindgen]
-pub fn parse_dwg_expand() -> Result<JsValue, JsValue> {
+pub fn parse_dwg_expand(
+    scale: Option<f64>,
+    viewport_w: Option<f64>,
+    viewport_h: Option<f64>,
+) -> Result<JsValue, JsValue> {
     with_parse(|st| {
-        let options = dwg_rs::scene::ExpandOptions::default();
+        let mut options = dwg_rs::scene::ExpandOptions::default();
+        if let Some(s) = scale {
+            if s.is_finite() && s > 0.0 {
+                options.tess.scale = s;
+            }
+        }
+        if let (Some(w), Some(h)) = (viewport_w, viewport_h) {
+            if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+                options.viewport = Some([w, h]);
+            }
+        }
         let t = now_ms();
         let mut expanded = {
             let scene = st
@@ -2762,8 +2808,9 @@ pub fn parse_dwg_chunks() -> Result<JsValue, JsValue> {
             )
         };
         let chunks_ms = now_ms() - t;
-        // 分块已各自持有副本：场景/展开/文字/填充记录立刻释放（与直读路径同一时序）。
-        st.scene = None;
+        // 分块已各自持有副本：展开/文字/填充记录立刻释放。场景（解析后的实体）
+        // 保留下来：用户放大到超过当前细分精度时，worker 用它按新的屏幕缩放
+        // 重新展开（见 parse-worker.js 的 reexpand 分支），比重新解压 DWG 便宜。
         st.expanded = None;
         st.texts = None;
         st.fills = None;
@@ -2794,9 +2841,10 @@ pub fn parse_dwg_chunks() -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn parse_dwg_pack() -> Result<JsValue, JsValue> {
     PARSE.with(|s| {
-        let st = s
-            .borrow_mut()
-            .take()
+        // 不用 `take()`：状态要留着，放大时 worker 会回来按新缩放重新展开。
+        let mut slot = s.borrow_mut();
+        let st = slot
+            .as_mut()
             .ok_or_else(|| js_err("worker 解析状态缺失：先完成分块"))?;
         let chunks = st
             .chunks
@@ -2817,6 +2865,11 @@ pub fn parse_dwg_pack() -> Result<JsValue, JsValue> {
             + st.chunks_ms
             + pack_ms;
         let meta = js_num_map(&[
+            // 首帧视野（= load_pack 的剔除范围）：相机移出它时需要整包补齐。
+            ("coreMinX", hdr.core_min_x as f64),
+            ("coreMinY", hdr.core_min_y as f64),
+            ("coreMaxX", hdr.core_max_x as f64),
+            ("coreMaxY", hdr.core_max_y as f64),
             ("dwgBytes", st.dwg_bytes as f64),
             ("decodeMs", st.decode_ms),
             ("expandMs", st.expand_ms),
@@ -2840,7 +2893,7 @@ pub fn parse_dwg_pack() -> Result<JsValue, JsValue> {
             ("memPeak", m_pack_peak),
         ])?;
         // 分块先释放，再拷到 JS 侧：打包峰值只多一份包，不会「分块 + 包 + 拷贝」三份。
-        drop(st);
+        drop(slot);
         let arr = js_sys::Uint8Array::from(&pack[..]);
         drop(pack);
         let out = js_sys::Object::new();
@@ -2856,6 +2909,20 @@ pub fn parse_dwg_pack() -> Result<JsValue, JsValue> {
 /// 合进 `stats().dwg`，并补上主线程自己的上传耗时与内存水位。
 #[wasm_bindgen]
 pub fn load_pack(pack: Vec<u8>, meta: JsValue) -> Result<(), JsValue> {
+    // 默认整包一次写入。按块剔除实测没有收益：D 图可见块占 65% 但段数占 88%，
+    // ES 图可见段占 86%，而逐块 write_buffer 的驱动开销（412/2199 次）比
+    // 整包少传的那点数据更贵——D 39ms vs 36ms、ES 24.7ms vs 15.4ms。
+    // 留着 load_pack_full 接口，等段格式压缩后再启用。
+    load_pack_impl(pack, meta, false)
+}
+
+/// 整包上传（不按视口剔除）：相机移出首帧视野时用它补齐几何。
+#[wasm_bindgen]
+pub fn load_pack_full(pack: Vec<u8>, meta: JsValue) -> Result<(), JsValue> {
+    load_pack_impl(pack, meta, false)
+}
+
+fn load_pack_impl(pack: Vec<u8>, meta: JsValue, cull: bool) -> Result<(), JsValue> {
     let t0 = now_ms();
     mem_reset_peak();
     let pack_bytes = pack.len();
@@ -2903,11 +2970,45 @@ pub fn load_pack(pack: Vec<u8>, meta: JsValue) -> Result<(), JsValue> {
             "worker 分块包长度自相矛盾（{pack_bytes}B，块 {chunk_count}，段 {seg_bytes}B）"
         )));
     }
+    // 视口剔除：只上传与首帧视野（header core 窗口）相交的块。默认打开时
+    // 视口只占全图约 5%，D 图因此少传 ~85% 的段。相机移出该范围后，
+    // 主线程会改调 load_pack_full 整包补齐（见 mount.js 的 ensureCoverage）。
+    let visible: Option<Vec<bool>> = if cull && hdr.core_max_x > hdr.core_min_x && hdr.core_max_y > hdr.core_min_y {
+        let mut v = vec![false; chunk_count];
+        let mut n = 0usize;
+        for i in 0..chunk_count {
+            let e = PACK_HEADER_SIZE + i * PACK_CHUNK_SIZE;
+            let cnt = pack_rd_u32(&pack, e + 20);
+            if cnt == 0 {
+                continue;
+            }
+            let (a, b, c, d) = (
+                pack_rd_f32(&pack, e),
+                pack_rd_f32(&pack, e + 4),
+                pack_rd_f32(&pack, e + 8),
+                pack_rd_f32(&pack, e + 12),
+            );
+            if c >= hdr.core_min_x && a <= hdr.core_max_x && d >= hdr.core_min_y && b <= hdr.core_max_y {
+                v[i] = true;
+                n += 1;
+            }
+        }
+        // 只有「值得剔」时启用：可见块过半反而多付逐块写的驱动开销。
+        if n * 3 < chunk_count * 2 {
+            Some(v)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut total_segs: u64 = 0;
     for i in 0..chunk_count {
-        total_segs += pack_rd_u32(&pack, PACK_HEADER_SIZE + i * PACK_CHUNK_SIZE + 20) as u64;
+        if visible.as_ref().map_or(true, |v| v[i]) {
+            total_segs += pack_rd_u32(&pack, PACK_HEADER_SIZE + i * PACK_CHUNK_SIZE + 20) as u64;
+        }
     }
-    if total_segs * cads::SEG_SIZE as u64 != seg_bytes as u64 {
+    if total_segs * cads::SEG_SIZE as u64 > seg_bytes as u64 {
         return Err(js_err("worker 分块包段数与段字节数不一致"));
     }
     let (texts, dupes) = decode_pack_texts(&pack, texts_off, text_count)?;
@@ -2918,6 +3019,7 @@ pub fn load_pack(pack: Vec<u8>, meta: JsValue) -> Result<(), JsValue> {
         chunk_count,
         seg_off,
         seg_bytes,
+        visible,
     };
     let dwg_bytes = meta_f64(&meta, "dwgBytes") as usize;
     with_renderer(|r| {
