@@ -48,6 +48,88 @@ const THEMES = {
 };
 
 const OVERVIEW_MARGIN = 0.92;
+
+// 精细化几何的状态（模块级：parseDwgInWorker 与 mount 闭包共用）。
+//   detailWorker  复用了解码场景的 worker，放大时让它按新缩放重新展开
+//   detailScale   当前几何对应的相机缩放；相机超过它 2 倍就请求更细的一档
+let detailWorker = null;
+let detailScale = 0;
+let detailTimer = 0;
+let detailBusy = false;
+let detailRepackHandler = null;
+
+// 最近一次装载的分块包（剔除了首帧视野外的块）。相机移出首帧视野时用它整包补齐，
+// 否则平移/缩放出去会看到「空白」。sent=true 表示已经整包补齐过。
+let packKeep = null;
+
+// ---- 解析结果缓存（OPFS）----
+// 二次打开同一张图时直接装载上次的分块包，跳过 fetch→decode→expand→chunks→pack
+// 整条流水线；数据格式变了就 bump PACK_CACHE_VER 让旧缓存自然失效。
+const PACK_CACHE_VER = "v1";
+let packDirPromise = null;
+
+/** 内容采样哈希：同图重复打开 key 稳定，改图后 key 变化。 */
+function packCacheKey(bytes) {
+  let h = 0x811c9dc5;
+  const n = bytes.length;
+  const stride = Math.max(1, Math.floor(n / 4096));
+  for (let i = 0; i < n; i += stride) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `cads-pack-${PACK_CACHE_VER}-${h.toString(36)}-${n}`;
+}
+
+async function packDir() {
+  if (!packDirPromise) {
+    packDirPromise = (async () => {
+      const root = navigator.storage && navigator.storage.getDirectory
+        ? navigator.storage.getDirectory()
+        : null;
+      if (!root) return null;
+      try {
+        return await (await root).getDirectoryHandle("shiliu-cad-pack", { create: true });
+      } catch {
+        return null; // 隐私模式 / 权限拒绝：静默降级成「每次都重新解析」
+      }
+    })();
+  }
+  return packDirPromise;
+}
+
+async function readPackCache(key) {
+  const dir = await packDir();
+  if (!dir) return null;
+  try {
+    const fh = await dir.getFileHandle(key);
+    const buf = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+    if (buf.length < 8) return null;
+    const metaLen = new DataView(buf.buffer, buf.byteOffset, 4).getUint32(0, true);
+    if (4 + metaLen > buf.length) return null;
+    const meta = JSON.parse(new TextDecoder().decode(buf.subarray(4, 4 + metaLen)));
+    return { meta, pack: buf.subarray(4 + metaLen) };
+  } catch {
+    return null;
+  }
+}
+
+async function writePackCache(key, pack, meta) {
+  const dir = await packDir();
+  if (!dir) return;
+  try {
+    const metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+    const out = new Uint8Array(4 + metaBytes.length + pack.length);
+    new DataView(out.buffer).setUint32(0, metaBytes.length, true);
+    out.set(metaBytes, 4);
+    out.set(pack, 4 + metaBytes.length);
+    const fh = await dir.getFileHandle(key, { create: true });
+    const w = await fh.createWritable();
+    await w.write(out);
+    await w.close();
+  } catch {
+    // 配额或并发写入失败：不影响本次打开
+  }
+}
 const WHEEL_ZOOM_SPEED = 0.0015;
 const ZOOM_MIN_DIVISOR = 64;
 const ZOOM_MAX_MULTIPLIER = 512;
@@ -104,17 +186,22 @@ function round1(n) {
  * 在 module worker 里解析 DWG：postMessage 原始字节（transfer）→ 分阶段进度 →
  * 分块包（transfer）。resolve `{ pack, meta, workerMs }`；reject 的错误带 code/phase。
  */
-function parseDwgInWorker(bytes, wasmUrl, onProgress) {
+function parseDwgInWorker(bytes, wasmUrl, onProgress, viewport) {
   const worker = new Worker(new URL("./parse-worker.js", import.meta.url), { type: "module" });
   const t0 = performance.now();
   activeWorker = worker;
   return new Promise((resolve, reject) => {
     let settled = false;
-    const settle = (fn, value) => {
+    const settle = (fn, value, keepAlive) => {
       if (settled) return;
       settled = true;
-      if (activeWorker === worker) activeWorker = null;
-      worker.terminate();
+      if (keepAlive) {
+        // 保留 worker：放大时用它复用已解码的场景重新展开。
+        activeWorker = null;
+      } else {
+        if (activeWorker === worker) activeWorker = null;
+        worker.terminate();
+      }
       fn(value);
     };
     worker.onerror = (ev) => {
@@ -134,11 +221,28 @@ function parseDwgInWorker(bytes, wasmUrl, onProgress) {
         return;
       }
       if (msg.type === "done") {
-        settle(resolve, {
-          pack: new Uint8Array(msg.pack),
-          meta: msg.meta || {},
-          workerMs: performance.now() - t0,
-        });
+        worker.onmessage = (ev2) => {
+          const m2 = ev2.data || {};
+          if (m2.type === "repack") {
+            const h = detailRepackHandler;
+            detailRepackHandler = null;
+            if (h) h(m2);
+          } else if (m2.type === "error") {
+            console.warn("cads-mount: 重新展开失败", m2.message);
+            detailBusy = false;
+            detailRepackHandler = null;
+          }
+        };
+        settle(
+          resolve,
+          {
+            pack: new Uint8Array(msg.pack),
+            meta: msg.meta || {},
+            workerMs: performance.now() - t0,
+            worker,
+          },
+          true,
+        );
         return;
       }
       if (msg.type === "error") {
@@ -155,7 +259,7 @@ function parseDwgInWorker(bytes, wasmUrl, onProgress) {
       bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? bytes.buffer.slice(0)
         : bytes.slice().buffer;
-    worker.postMessage({ type: "parse", dwg: buffer, wasmUrl }, [buffer]);
+    worker.postMessage({ type: "parse", dwg: buffer, wasmUrl, viewport }, [buffer]);
   });
 }
 
@@ -398,6 +502,74 @@ export async function mount(host, base, options = {}) {
     cam.cx = wx - (mx - W / 2) / next;
     cam.cy = wy + (my - H / 2) / next;
     invalidate();
+    ensureCoverage();
+    scheduleDetail();
+  }
+
+  /** 记住整包与它的首帧视野，供相机移出后整包补齐。 */
+  function keepPack(pack, meta) {
+    // 目前整包一次上传（load_pack 内部不做视口剔除），所以不需要补齐逻辑。
+    // 等段格式压缩、按块上传真正划算了，再把 core 填进来启用 ensureCoverage。
+    packKeep = { pack, meta, core: null, sent: true };
+  }
+
+  /** 当前相机的世界可视矩形。 */
+  function viewportWorldRect() {
+    const halfW = canvas.width / (2 * cam.scale);
+    const halfH = canvas.height / (2 * cam.scale);
+    return [cam.cx - halfW, cam.cy - halfH, cam.cx + halfW, cam.cy + halfH];
+  }
+
+  /**
+   * 首帧只上传了与 core 窗口相交的块（通常是一小部分）。相机一旦移出那个范围，
+   * 就整包补一次；之后不再重复。几何总量不变，只是把传输推迟到真正需要时。
+   */
+  function ensureCoverage() {
+    if (!packKeep || packKeep.sent || !packKeep.core) return;
+    const [cx0, cy0, cx1, cy1] = packKeep.core;
+    if (!(cx1 > cx0 && cy1 > cy0)) return;
+    const [x0, y0, x1, y1] = viewportWorldRect();
+    if (x0 >= cx0 && x1 <= cx1 && y0 >= cy0 && y1 <= cy1) return;
+    packKeep.sent = true;
+    try {
+      wasm.load_pack_full(packKeep.pack, packKeep.meta);
+      invalidate();
+    } catch (err) {
+      console.warn("cads-mount: 补齐几何失败", err);
+    }
+  }
+
+  /**
+   * 放大到当前几何精度不够时，让 worker 按新的屏幕缩放重新展开（复用已解码的
+   * 场景，只重跑 expand→chunks→pack）。260ms 防抖，避免滚轮连续缩放时反复重算。
+   */
+  function scheduleDetail() {
+    if (!detailWorker || detailBusy || !detailScale) return;
+    if (cam.scale <= detailScale * 2.0) return;
+    clearTimeout(detailTimer);
+    detailTimer = setTimeout(() => requestDetail(cam.scale), 260);
+  }
+
+  function requestDetail(scale) {
+    if (!detailWorker || detailBusy) return;
+    detailBusy = true;
+    const t0 = performance.now();
+    console.info(`cads-mount: 重新展开 detail scale=${scale.toFixed(5)}（初值 ${detailScale.toFixed(5)}）`);
+    detailRepackHandler = (m2) => {
+      detailRepackHandler = null;
+      detailBusy = false;
+      if (!m2) return;
+      try {
+        wasm.load_pack(new Uint8Array(m2.pack), m2.meta);
+        keepPack(new Uint8Array(m2.pack), m2.meta);
+        detailScale = m2.scale || scale;
+        console.info(`cads-mount: 精细化几何就绪 ${(performance.now() - t0).toFixed(0)}ms，包 ${(m2.pack.byteLength / 1048576).toFixed(1)}MB`);
+        invalidate();
+      } catch (err) {
+        console.warn("cads-mount: 装载精细化几何失败", err);
+      }
+    };
+    detailWorker.postMessage({ type: "reexpand", scale });
   }
 
   /** 屏幕像素位移 → 平移（内容跟手）。 */
@@ -407,6 +579,7 @@ export async function mount(host, base, options = {}) {
     cam.cx -= (dxCss * k) / cam.scale;
     cam.cy += (dyCss * k) / cam.scale;
     invalidate();
+    ensureCoverage();
   }
 
   function applyCamera() {
@@ -476,6 +649,8 @@ export async function mount(host, base, options = {}) {
     cam.cy = (b.minY + b.maxY) / 2;
     cam.fitScale = scale;
     cam.fitCenter = [cam.cx, cam.cy];
+    // 首帧几何就是按这个缩放展开的；放大超过它 2 倍时再要更细的一档。
+    if (!detailScale) detailScale = scale;
     if (glued) {
       applyCamera();
       markReady(); // 首帧：applyCamera 已画，这里补 ready 收尾
@@ -1030,22 +1205,83 @@ export async function mount(host, base, options = {}) {
   }
 
   /**
+   * 缓存命中后，后台把 worker 场景补起来：首帧已经用缓存里的几何显示了，
+   * 这里只是让后续放大能按新缩放重算。失败不影响已经显示的图。
+   */
+  function scheduleRebuild(bytes, info) {
+    if (!bytes || !bytes.byteLength) return;
+    const copy = bytes.slice();
+    setTimeout(() => {
+      refreshCanvasSize();
+      parseDwgInWorker(copy, wasmModuleUrl, () => {}, [canvas.width, canvas.height])
+        .then((parsed) => {
+          detailWorker = parsed.worker || null;
+          detailScale = cam.scale;
+        })
+        .catch(() => {});
+    }, 1200);
+  }
+
+  /**
    * DWG 走 worker：解码/展开/分块/打包全在 worker，主线程只收分块包并上传 GPU。
    * worker 不可用（老内核/CSP/初始化失败）时回退主线程同步解析，并记 fallbackReason。
    */
   async function loadDwgBytes(bytes, info) {
     const t0 = performance.now();
     if (!workerUnavailable) {
+      const tKey = performance.now();
+      const cacheKey = packCacheKey(bytes);
+      const keyMs = performance.now() - tKey;
+      // 命中缓存：整条解析流水线都不用跑，直接把上次的分块包装进 GPU。
+      const tRead = performance.now();
+      const cached = await readPackCache(cacheKey);
+      const readMs = performance.now() - tRead;
+      if (cached) {
+        setLoadProgress("upload", 90, performance.now() - t0);
+        const tc = performance.now();
+        wasm.load_pack(cached.pack, cached.meta);
+        keepPack(cached.pack, cached.meta);
+        const cachedUploadMs = performance.now() - tc;
+        console.info(
+          `cads-mount: 命中解析缓存，装载 ${(cached.pack.length / 1048576).toFixed(1)}MB 用时 ${cachedUploadMs.toFixed(0)}ms`
+            + `（key ${keyMs.toFixed(1)}ms / 读盘 ${readMs.toFixed(0)}ms）`,
+        );
+        setLoadProgress("done", 100, performance.now() - t0);
+        // 缓存里只有一档精度；放大超过它时仍需 worker 重算，所以后台把场景补起来。
+        detailWorker = null;
+        detailScale = 0;
+        scheduleRebuild(bytes, info);
+        return {
+          ...info,
+          worker: true,
+          cached: true,
+          packBytes: cached.pack.length,
+          parse: cached.meta,
+          uploadMs: round1(cachedUploadMs),
+        };
+      }
       try {
         setLoadProgress("start", 1, 0);
-        const parsed = await parseDwgInWorker(bytes, wasmModuleUrl, (p) =>
-          setLoadProgress(p.phase, p.pct, p.elapsedMs),
+        // 视口像素尺寸：worker 用它按「整图适配视口」算曲线细分容差，
+        // 首帧的弦高误差就能压到 ~0.35px，而不是按全图对角线粗估。
+        refreshCanvasSize();
+        const viewport = [canvas.width, canvas.height];
+        const parsed = await parseDwgInWorker(
+          bytes,
+          wasmModuleUrl,
+          (p) => setLoadProgress(p.phase, p.pct, p.elapsedMs),
+          viewport,
         );
         const tUpload = performance.now();
         setLoadProgress("upload", 97, performance.now() - t0);
         wasm.load_pack(parsed.pack, parsed.meta);
+        keepPack(parsed.pack, parsed.meta);
         const uploadMs = performance.now() - tUpload;
         setLoadProgress("done", 100, performance.now() - t0);
+        detailWorker = parsed.worker || null;
+        detailScale = 0; // 由随后的 fit() 填成实际首帧缩放
+        // 写缓存不阻塞首帧：失败（配额/并发）只影响下次是否还要重新解析。
+        writePackCache(cacheKey, parsed.pack, parsed.meta).catch(() => {});
         return {
           ...info,
           worker: true,

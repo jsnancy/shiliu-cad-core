@@ -1,0 +1,1671 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b0d0e" />
+  <title>十六 CAD · 图纸查看器</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;900&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    /* ---------------------------------------------------------------
+       十六 CAD · 图纸查看器
+       dwg / dxf → shiliu-cad-core（Rust / WASM）→ GPU 渲染
+       --------------------------------------------------------------- */
+
+    :root {
+      --font-display: "Chakra Petch", "Noto Sans SC", sans-serif;
+      --font-body: "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #0b0d0e;
+      --panel: #111415;
+      --panel-2: #171b1c;
+      --line: rgba(255, 255, 255, 0.07);
+      --line-2: rgba(255, 255, 255, 0.14);
+      --ink: #e9efee;
+      --muted: #93a0a2;
+      --faint: #5d696b;
+      --accent: #5ce8c9;
+      --accent-ink: #04241d;
+      --accent-dim: rgba(92, 232, 201, 0.12);
+      --warn: #ffb054;
+      --stage: #0a0c0d;
+      --grid: rgba(255, 255, 255, 0.05);
+      --grid-strong: rgba(255, 255, 255, 0.09);
+      --shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    }
+
+    :root[data-theme="light"] {
+      --bg: #ece9df;
+      --panel: #f5f2e8;
+      --panel-2: #fbf9f1;
+      --line: rgba(18, 32, 30, 0.1);
+      --line-2: rgba(18, 32, 30, 0.22);
+      --ink: #18211f;
+      --muted: #596864;
+      --faint: #85918c;
+      --accent: #0d7a68;
+      --accent-ink: #f2fffb;
+      --accent-dim: rgba(13, 122, 104, 0.1);
+      --warn: #b45309;
+      --stage: #f2efe4;
+      --grid: rgba(24, 42, 38, 0.07);
+      --grid-strong: rgba(24, 42, 38, 0.12);
+      --shadow: 0 24px 70px rgba(60, 55, 40, 0.18);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-body);
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+      transition: background 0.35s var(--ease), color 0.35s var(--ease);
+    }
+
+    ::selection {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    /* ---------------- 布局 ---------------- */
+
+    .app {
+      display: grid;
+      grid-template-columns: minmax(340px, 400px) 1fr;
+      height: 100dvh;
+    }
+
+    .panel {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      padding: 26px 30px 22px;
+      background:
+        linear-gradient(180deg, transparent 0, transparent calc(100% - 1px), var(--line) 100%),
+        var(--panel);
+      border-right: 1px solid var(--line);
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+
+    .panel::before {
+      /* 面板上的浅色图纸点阵 */
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(var(--grid) 0.8px, transparent 0.8px);
+      background-size: 18px 18px;
+      opacity: 0.5;
+      mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.65), transparent 55%);
+    }
+
+    .panel > * {
+      position: relative;
+    }
+
+    /* ---------------- 品牌 ---------------- */
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      border: 1px solid var(--line-2);
+      border-radius: 50%;
+      color: var(--accent);
+      background: var(--accent-dim);
+      flex: none;
+    }
+
+    .brand-mark svg {
+      width: 20px;
+      height: 20px;
+      display: block;
+    }
+
+    .brand-text {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-cn {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 900;
+      letter-spacing: 0.14em;
+      white-space: nowrap;
+    }
+
+    .brand-en {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.22em;
+      color: var(--faint);
+      white-space: nowrap;
+    }
+
+    .version {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--faint);
+      border: 1px solid var(--line);
+      border-radius: 99px;
+      padding: 2px 8px;
+      letter-spacing: 0.06em;
+    }
+
+    /* ---------------- 标题区 ---------------- */
+
+    .intro {
+      margin-top: clamp(34px, 6vh, 58px);
+    }
+
+    .eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 14px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.26em;
+      color: var(--faint);
+      text-transform: uppercase;
+    }
+
+    .eyebrow::before {
+      content: "";
+      width: 26px;
+      height: 1px;
+      background: var(--accent);
+    }
+
+    .intro h1 {
+      margin: 0;
+      font-size: clamp(30px, 3.2vw, 40px);
+      line-height: 1.18;
+      font-weight: 900;
+      letter-spacing: -0.015em;
+    }
+
+    .intro h1 em {
+      font-style: normal;
+      color: var(--accent);
+    }
+
+    .lede {
+      margin: 16px 0 0;
+      max-width: 30em;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.75;
+    }
+
+    /* ---------------- 拖拽区 ---------------- */
+
+    .drop {
+      position: relative;
+      display: block;
+      margin: 28px 0 0;
+      padding: 22px 20px 20px;
+      border: 1px dashed var(--line-2);
+      border-radius: 3px;
+      background:
+        linear-gradient(var(--accent-dim), transparent 70%);
+      cursor: pointer;
+      transition: border-color 0.25s var(--ease), background 0.25s var(--ease), transform 0.25s var(--ease);
+      outline: none;
+    }
+
+    .drop:hover,
+    .drop:focus-visible {
+      border-color: var(--accent);
+      background: linear-gradient(var(--accent-dim), transparent 85%);
+    }
+
+    .drop:focus-visible {
+      box-shadow: 0 0 0 2px var(--accent-dim);
+    }
+
+    .drop-icon {
+      width: 30px;
+      height: 30px;
+      color: var(--accent);
+      margin-bottom: 12px;
+    }
+
+    .drop-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .drop-sub {
+      margin: 4px 0 0;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--faint);
+      letter-spacing: 0.02em;
+    }
+
+    .drop-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+      padding: 8px 14px;
+      border-radius: 2px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      transition: filter 0.2s var(--ease), transform 0.2s var(--ease);
+    }
+
+    .drop:hover .drop-action {
+      filter: brightness(1.08);
+    }
+
+    .drop-action kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 5px;
+      border-radius: 2px;
+      background: rgba(0, 0, 0, 0.18);
+      color: inherit;
+      letter-spacing: 0;
+    }
+
+    .drop-corner {
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      border-color: var(--line-2);
+      border-style: solid;
+      transition: border-color 0.25s var(--ease);
+    }
+
+    .drop:hover .drop-corner {
+      border-color: var(--accent);
+    }
+
+    .dc-tl { top: -1px; left: -1px; border-width: 1px 0 0 1px; }
+    .dc-tr { top: -1px; right: -1px; border-width: 1px 1px 0 0; }
+    .dc-bl { bottom: -1px; left: -1px; border-width: 0 0 1px 1px; }
+    .dc-br { bottom: -1px; right: -1px; border-width: 0 1px 1px 0; }
+
+    /* ---------------- 文件卡 ---------------- */
+
+    .file-card {
+      margin-top: 18px;
+      padding: 14px 16px 13px;
+      border: 1px solid var(--line);
+      border-radius: 3px;
+      background: var(--panel-2);
+      animation: card-in 0.4s var(--ease) both;
+    }
+
+    @keyframes card-in {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+    }
+
+    .file-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .file-name {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .badge {
+      flex: none;
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.08em;
+      padding: 2px 7px;
+      border-radius: 2px;
+      border: 1px solid var(--line-2);
+      color: var(--muted);
+    }
+
+    .badge[data-state="ready"] {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .badge[data-state="error"] {
+      color: var(--warn);
+      border-color: var(--warn);
+    }
+
+    .file-meta {
+      display: flex;
+      gap: 22px;
+      margin: 12px 0 0;
+    }
+
+    .file-meta div {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .file-meta dt {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      letter-spacing: 0.16em;
+      color: var(--faint);
+      text-transform: uppercase;
+    }
+
+    .file-meta dd {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink);
+    }
+
+    .progress {
+      height: 2px;
+      margin-top: 14px;
+      border-radius: 99px;
+      background: var(--line);
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, white));
+      transition: width 0.25s linear;
+    }
+
+    .progress[data-indeterminate="true"] .progress-bar {
+      width: 40% !important;
+      animation: indet 1.1s var(--ease) infinite;
+    }
+
+    @keyframes indet {
+      from { transform: translateX(-100%); }
+      to { transform: translateX(320%); }
+    }
+
+    .phase {
+      margin: 8px 0 0;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--faint);
+      letter-spacing: 0.02em;
+    }
+
+    .phase[data-kind="error"] {
+      font-family: var(--font-body);
+      font-size: 12.5px;
+      line-height: 1.65;
+      letter-spacing: 0;
+      color: var(--ink);
+      white-space: pre-wrap;
+    }
+
+    .reopen {
+      margin-top: 12px;
+      padding: 6px 10px;
+      width: 100%;
+      border: 1px solid var(--line-2);
+      border-radius: 2px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+    }
+
+    .reopen:hover {
+      color: var(--ink);
+      border-color: var(--ink);
+    }
+
+    /* ---------------- 操作提示 ---------------- */
+
+    .hints {
+      list-style: none;
+      margin: auto 0 0;
+      padding: 30px 0 20px;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 9px;
+      border-top: 1px dashed var(--line);
+    }
+
+    .hints li {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 20px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .hints kbd {
+      flex: none;
+      min-width: 52px;
+      padding: 1px 6px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      text-align: center;
+      letter-spacing: 0.02em;
+      color: var(--ink);
+      background: var(--panel-2);
+      border: 1px solid var(--line-2);
+      border-bottom-width: 2px;
+      border-radius: 2px;
+    }
+
+    .panel-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+    }
+
+    .panel-foot p {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.14em;
+      color: var(--faint);
+    }
+
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 10px;
+      border: 1px solid var(--line-2);
+      border-radius: 2px;
+      background: transparent;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      color: var(--muted);
+      transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+    }
+
+    .theme-btn:hover {
+      color: var(--ink);
+      border-color: var(--ink);
+    }
+
+    .theme-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .theme-btn .icon-sun { display: none; }
+    :root[data-theme="light"] .theme-btn .icon-moon { display: none; }
+    :root[data-theme="light"] .theme-btn .icon-sun { display: block; }
+
+    /* ---------------- 画布区 ---------------- */
+
+    .stage {
+      position: relative;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 30% 20%, var(--grid-strong) 0, transparent 42%),
+        radial-gradient(var(--grid) 0.9px, transparent 0.9px),
+        var(--stage);
+      background-size: auto, 22px 22px, auto;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .cad-host {
+      position: absolute;
+      inset: 0;
+    }
+
+    .cad-host canvas {
+      display: block;
+    }
+
+    /* 空状态 */
+
+    .stage-empty {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 40px;
+      pointer-events: none;
+    }
+
+    .stage-empty[hidden] {
+      display: none;
+    }
+
+    .empty-inner {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 20px;
+      animation: empty-in 1s var(--ease) both;
+    }
+
+    @keyframes empty-in {
+      from {
+        opacity: 0;
+        transform: translateY(14px);
+      }
+    }
+
+    .sheet {
+      width: clamp(250px, 30vw, 360px);
+      height: auto;
+      color: var(--faint);
+      filter: drop-shadow(0 30px 40px rgba(0, 0, 0, 0.25));
+      animation: float 7s ease-in-out infinite;
+    }
+
+    :root[data-theme="light"] .sheet {
+      filter: drop-shadow(0 24px 30px rgba(70, 60, 40, 0.12));
+    }
+
+    @keyframes float {
+      0%, 100% { transform: translateY(0) rotate(0deg); }
+      50% { transform: translateY(-8px) rotate(-0.4deg); }
+    }
+
+    .sheet-frame {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1;
+      opacity: 0.9;
+    }
+
+    .sheet-inner {
+      opacity: 0.45;
+      stroke-dasharray: 3 4;
+    }
+
+    .sheet-titlebar {
+      opacity: 0.5;
+    }
+
+    .sheet-label {
+      font-family: var(--font-mono);
+      font-size: 6px;
+      letter-spacing: 0.18em;
+      fill: currentColor;
+      opacity: 0.55;
+    }
+
+    .sheet-geom {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 1.1;
+      opacity: 0.85;
+    }
+
+    .sheet-geom .sheet-dim {
+      stroke: var(--faint);
+      stroke-width: 0.8;
+      opacity: 0.8;
+    }
+
+    .scanline {
+      fill: var(--accent);
+      opacity: 0.5;
+      animation: scan 4.6s ease-in-out infinite;
+    }
+
+    @keyframes scan {
+      0%, 100% { transform: translateY(0); opacity: 0; }
+      12% { opacity: 0.55; }
+      50% { opacity: 0.55; }
+      88% { opacity: 0; transform: translateY(196px); }
+    }
+
+    .empty-copy {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .empty-copy strong {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.34em;
+      color: var(--accent);
+      text-transform: uppercase;
+    }
+
+    .empty-copy span {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    /* 加载层 */
+
+    .stage-load {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: color-mix(in srgb, var(--stage) 72%, transparent);
+      backdrop-filter: blur(3px);
+      z-index: 3;
+    }
+
+    .stage-load[hidden] {
+      display: none;
+    }
+
+    .load-inner {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      width: min(360px, 70vw);
+      text-align: center;
+    }
+
+    .load-phase {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.3em;
+      color: var(--muted);
+      text-transform: uppercase;
+      animation: blink 1.6s ease-in-out infinite;
+    }
+
+    @keyframes blink {
+      50% { opacity: 0.45; }
+    }
+
+    .load-num {
+      font-family: var(--font-display);
+      font-size: clamp(52px, 7vw, 76px);
+      font-weight: 700;
+      line-height: 1;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .load-num i {
+      font-style: normal;
+      font-size: 20px;
+      color: var(--faint);
+      margin-left: 4px;
+    }
+
+    .load-track {
+      width: 100%;
+      height: 1px;
+      margin-top: 8px;
+      background: var(--line-2);
+      overflow: hidden;
+    }
+
+    .load-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.25s linear;
+    }
+
+    .load-hint {
+      margin: 4px 0 0;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.12em;
+      color: var(--faint);
+    }
+
+    /* 画布状态栏 */
+
+    .stage-bar {
+      position: absolute;
+      left: 22px;
+      bottom: 18px;
+      z-index: 4;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 12px;
+      border: 1px solid var(--line);
+      border-radius: 2px;
+      background: color-mix(in srgb, var(--panel) 82%, transparent);
+      backdrop-filter: blur(8px);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      max-width: calc(100% - 44px);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--faint);
+      flex: none;
+      transition: background 0.25s var(--ease);
+    }
+
+    .status-dot[data-state="loading"] {
+      background: var(--accent);
+      animation: pulse 1.1s ease-in-out infinite;
+    }
+
+    .status-dot[data-state="ready"] {
+      background: var(--accent);
+    }
+
+    .status-dot[data-state="error"] {
+      background: var(--warn);
+    }
+
+    @keyframes pulse {
+      50% { opacity: 0.35; }
+    }
+
+    .status-name {
+      max-width: 40ch;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--ink);
+    }
+
+    .stage-bar .sep {
+      width: 1px;
+      height: 10px;
+      background: var(--line-2);
+    }
+
+    .stage-engine {
+      position: absolute;
+      right: 22px;
+      bottom: 18px;
+      z-index: 4;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.18em;
+      color: var(--faint);
+      text-transform: uppercase;
+      pointer-events: none;
+    }
+
+    /* 拖拽覆盖 */
+
+    .drag-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 8;
+      display: grid;
+      place-items: center;
+      background: color-mix(in srgb, var(--stage) 74%, transparent);
+      backdrop-filter: blur(4px);
+      border: 1px dashed var(--accent);
+      margin: 14px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s var(--ease);
+    }
+
+    body.dragging .drag-overlay {
+      opacity: 1;
+    }
+
+    .drag-overlay p {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: clamp(20px, 3vw, 30px);
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+
+    /* 角标 */
+
+    .corner {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      z-index: 4;
+      border-color: var(--line-2);
+      border-style: solid;
+      pointer-events: none;
+    }
+
+    .corner.tl { top: 14px; left: 14px; border-width: 1px 0 0 1px; }
+    .corner.tr { top: 14px; right: 14px; border-width: 1px 1px 0 0; }
+    .corner.bl { bottom: 14px; left: 14px; border-width: 0 0 1px 1px; }
+    .corner.br { bottom: 14px; right: 14px; border-width: 0 1px 1px 0; }
+
+    /* toast */
+
+    .toast {
+      position: absolute;
+      left: 50%;
+      bottom: 64px;
+      z-index: 10;
+      transform: translate(-50%, 8px);
+      max-width: min(560px, 80%);
+      padding: 9px 16px;
+      border: 1px solid var(--line-2);
+      border-radius: 2px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      font-size: 12px;
+      color: var(--ink);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    .toast[data-kind="error"] {
+      border-color: var(--warn);
+      color: var(--warn);
+    }
+
+    /* ---------------- 响应式 ---------------- */
+
+    @media (max-width: 980px) {
+      body {
+        overflow: auto;
+      }
+
+      .app {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto minmax(52vh, 1fr);
+        height: auto;
+        min-height: 100dvh;
+      }
+
+      .panel {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+        padding: 22px 22px 20px;
+        overflow: visible;
+      }
+
+      .hints {
+        margin-top: 26px;
+        padding-bottom: 18px;
+      }
+
+      .stage {
+        min-height: 56vh;
+      }
+
+      .stage-engine {
+        display: none;
+      }
+    }
+
+    /* 手机：收窄面板，让画布更早出现在首屏 */
+    @media (max-width: 720px) {
+      .panel {
+        padding: 18px 18px 20px;
+      }
+
+      .intro {
+        margin-top: 26px;
+      }
+
+      .dropzone {
+        margin-top: 22px;
+        padding: 20px 18px 18px;
+      }
+
+      .hints {
+        display: none;
+      }
+
+      .panel-foot {
+        margin-top: 18px;
+      }
+
+      .stage {
+        min-height: 58vh;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- ============ 左栏 ============ -->
+    <aside class="panel">
+      <header class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="12" cy="12" r="7.2" />
+            <path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke-linecap="round" />
+            <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+          </svg>
+        </span>
+        <div class="brand-text">
+          <p class="brand-cn">十六</p>
+          <p class="brand-en">SHILIU&nbsp;CAD</p>
+        </div>
+        <span class="version" id="versionTag">core 0.2.6</span>
+      </header>
+
+      <div class="intro">
+        <p class="eyebrow">DWG / DXF VIEWER</p>
+        <h1>在浏览器里<br /><em>打开图纸。</em></h1>
+        <p class="lede">
+          Rust 编译的 WebAssembly 内核，在本机完成解码与 GPU 渲染。
+          图纸不上传、不离开页面。
+        </p>
+      </div>
+
+      <label class="drop" id="dropZone" for="fileInput" tabindex="0" aria-label="选择或拖入 CAD 图纸">
+        <span class="drop-corner dc-tl"></span>
+        <span class="drop-corner dc-tr"></span>
+        <span class="drop-corner dc-bl"></span>
+        <span class="drop-corner dc-br"></span>
+        <svg class="drop-icon" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+          <path d="M6 5.5h13.5L25 11v15.5H6z" stroke-linejoin="round" />
+          <path d="M19.5 5.5V11H25" stroke-linejoin="round" />
+          <path d="M10 16h11M10 20h7" stroke-linecap="round" />
+        </svg>
+        <p class="drop-title">拖入图纸，或选择文件</p>
+        <p class="drop-sub">DWG R2004 / R2010 · ASCII DXF</p>
+        <span class="drop-action">
+          选择文件
+          <kbd id="openKbd">⌘O</kbd>
+        </span>
+        <input id="fileInput" type="file" accept=".dwg,.dxf,application/acad,application/x-dwg,application/dxf" hidden />
+      </label>
+
+      <section class="file-card" id="fileCard" hidden aria-live="polite">
+        <div class="file-head">
+          <span class="file-name" id="fileName">—</span>
+          <span class="badge" id="fileBadge" data-state="idle">WAIT</span>
+        </div>
+        <dl class="file-meta">
+          <div>
+            <dt>Size</dt>
+            <dd id="fileSize">—</dd>
+          </div>
+          <div>
+            <dt>Elapsed</dt>
+            <dd id="fileTime">—</dd>
+          </div>
+          <div>
+            <dt>Engine</dt>
+            <dd id="fileEngine">WASM</dd>
+          </div>
+        </dl>
+        <div class="progress" id="progress" hidden>
+          <div class="progress-bar" id="progressBar"></div>
+        </div>
+        <p class="phase" id="phaseText" hidden>准备…</p>
+        <button class="reopen" id="reopenBtn" type="button">换一张图纸</button>
+      </section>
+
+      <ul class="hints">
+        <li><kbd>滚轮</kbd> 以光标为中心缩放</li>
+        <li><kbd>拖拽</kbd> 平移视图</li>
+        <li><kbd>双击</kbd> 适应窗口</li>
+        <li><kbd>单击</kbd> 选中线段 · <kbd>Alt ×2</kbd> 测量距离</li>
+        <li><kbd>Esc</kbd> 清除选择与测量</li>
+      </ul>
+
+      <footer class="panel-foot">
+        <button class="theme-btn" id="themeBtn" type="button" aria-label="切换深浅主题">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M20 14.5A8 8 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z" stroke-linejoin="round" />
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="12" cy="12" r="4.2" />
+            <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19" stroke-linecap="round" />
+          </svg>
+          <span id="themeLabel">DARK</span>
+        </button>
+        <p>RUST · WASM · GPU</p>
+      </footer>
+    </aside>
+
+    <!-- ============ 画布 ============ -->
+    <main class="stage" id="stage">
+      <div class="cad-host" id="cadHost"></div>
+
+      <div class="stage-empty" id="stageEmpty">
+        <div class="empty-inner">
+          <svg class="sheet" viewBox="0 0 360 260" aria-hidden="true">
+            <g class="sheet-frame">
+              <rect x="34" y="26" width="292" height="196" rx="1.5" />
+              <rect class="sheet-inner" x="44" y="36" width="272" height="176" rx="0.5" />
+              <path class="sheet-titlebar" d="M44 196h272M44 208h272M254 196v16M314 196v16" />
+              <text class="sheet-label" x="52" y="205">SHILIU CAD · DRAWING</text>
+              <text class="sheet-label" x="262" y="205">SHEET 01</text>
+              <text class="sheet-label" x="322" y="205" text-anchor="end">1:1</text>
+            </g>
+            <g class="sheet-geom">
+              <circle cx="136" cy="106" r="37" />
+              <circle cx="136" cy="106" r="11" />
+              <path d="M96 106h80M136 66v80" opacity="0.45" stroke-dasharray="4 4" />
+              <rect x="196" y="78" width="66" height="52" rx="0.5" />
+              <path d="m196 78 66 52M262 78l-66 52" opacity="0.7" />
+              <path d="m96 156 26-13 26 13-26 13z" />
+              <path class="sheet-dim" d="M104 178v9M128 178v9M104 182.5h24" />
+              <path class="sheet-dim" d="M236 84v-6M262 84v-6M236 81h26" />
+              <path d="M236 146v18h26v-18" opacity="0.6" />
+            </g>
+            <rect class="scanline" x="34" y="26" width="292" height="1.6" />
+            <text class="sheet-label" x="268" y="56" text-anchor="end">DWG / DXF</text>
+          </svg>
+          <div class="empty-copy">
+            <strong>NO DRAWING LOADED</strong>
+            <span>把 dwg / dxf 拖进窗口，或从左侧选择一份图纸</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-load" id="stageLoad" hidden>
+        <div class="load-inner">
+          <p class="load-phase" id="loadPhase">BOOTING CORE</p>
+          <div class="load-num"><span id="loadPct">0</span><i>%</i></div>
+          <div class="load-track"><div class="load-fill" id="loadFill"></div></div>
+          <p class="load-hint" id="loadHint">WASM 解析在本机完成</p>
+        </div>
+      </div>
+
+      <div class="stage-bar">
+        <span class="status-dot" id="statusDot" data-state="idle"></span>
+        <span class="status-name" id="statusName">等待图纸</span>
+        <span class="sep"></span>
+        <span id="statusMeta">DWG / DXF</span>
+      </div>
+      <div class="stage-engine" id="engineTag">WASM · GPU · 16CAD</div>
+
+      <div class="corner tl"></div>
+      <div class="corner tr"></div>
+      <div class="corner bl"></div>
+      <div class="corner br"></div>
+
+      <div class="drag-overlay"><p>松开以打开图纸</p></div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+
+  <script type="module">
+    /* ============================================================
+       配置
+       ============================================================ */
+
+    const VERSION = "0.2.6"; // npm 发布版本，CDN 回退时使用
+    const CDN_BASES = [
+      `https://cdn.jsdelivr.net/npm/shiliu-cad-core@${VERSION}/`,
+      `https://unpkg.com/shiliu-cad-core@${VERSION}/`,
+    ];
+    // 示例页放在仓库 examples/web/ 下时，先加载仓库自己的 index.js（其 dist/ 与 index.js 同级）；
+    // 单独拷走或部署到别处时，自动回退到 npm CDN。
+    const LOCAL_ENTRY = new URL("../../", location.href).href;
+    const ENTRY_CANDIDATES = [LOCAL_ENTRY, ...CDN_BASES];
+    // 可选：?base=/vendor/shiliu-cad/dist/ 指定 dist 目录（与 mountCAD 的 base 同义）。
+    // 同源部署时解析 worker 才能启动（跨域 CDN 下 worker 会被浏览器拦截，只能回退主线程）。
+    const DIST_BASE = new URLSearchParams(location.search).get("base") || "";
+    let libEntry = ""; // 实际加载成功的入口，用于定位 dist 与读 manifest
+
+    const PHASE_LABEL = {
+      start: "准备核心",
+      decode: "解码图纸",
+      expand: "展开几何",
+      texts: "解析文字",
+      fills: "解析填充",
+      chunks: "空间分块",
+      pack: "打包场景",
+      upload: "上传 GPU",
+      sync: "主线程解析",
+      done: "完成",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    const els = {
+      versionTag: $("versionTag"),
+      dropZone: $("dropZone"),
+      fileInput: $("fileInput"),
+      openKbd: $("openKbd"),
+      fileCard: $("fileCard"),
+      fileName: $("fileName"),
+      fileSize: $("fileSize"),
+      fileTime: $("fileTime"),
+      fileEngine: $("fileEngine"),
+      fileBadge: $("fileBadge"),
+      progress: $("progress"),
+      progressBar: $("progressBar"),
+      phaseText: $("phaseText"),
+      reopenBtn: $("reopenBtn"),
+      themeBtn: $("themeBtn"),
+      themeLabel: $("themeLabel"),
+      stage: $("stage"),
+      cadHost: $("cadHost"),
+      stageEmpty: $("stageEmpty"),
+      stageLoad: $("stageLoad"),
+      loadPhase: $("loadPhase"),
+      loadPct: $("loadPct"),
+      loadFill: $("loadFill"),
+      loadHint: $("loadHint"),
+      statusDot: $("statusDot"),
+      statusName: $("statusName"),
+      statusMeta: $("statusMeta"),
+      engineTag: $("engineTag"),
+      toast: $("toast"),
+    };
+
+    /* ============================================================
+       状态
+       ============================================================ */
+
+    const state = {
+      theme: localStorage.getItem("shiliu-theme") || "dark",
+      file: null, // { name, size, data }
+      handle: null,
+      stage: "idle", // idle | loading | ready | error
+      progressTimer: 0,
+    };
+
+    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+    const modKey = isMac ? "⌘" : "Ctrl";
+
+    /* ============================================================
+       主题
+       ============================================================ */
+
+    function applyTheme(theme) {
+      state.theme = theme;
+      document.documentElement.dataset.theme = theme;
+      els.themeLabel.textContent = theme === "dark" ? "DARK" : "LIGHT";
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = theme === "dark" ? "#0b0d0e" : "#ece9df";
+      localStorage.setItem("shiliu-theme", theme);
+      globalThis.__shiliuCadTheme = theme;
+    }
+
+    async function toggleTheme() {
+      const next = state.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+
+      if (!state.file) return;
+
+      // 组件若暴露了运行时换主题的接口，直接切，避免重新解析
+      const api = globalThis.__shiliuCad;
+      if (api && typeof api.setTheme === "function") {
+        try {
+          api.setTheme(next);
+          return;
+        } catch (_) {
+          /* 走重新挂载 */
+        }
+      }
+      await mount();
+    }
+
+    /* ============================================================
+       工具
+       ============================================================ */
+
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes)) return "—";
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    let toastTimer = 0;
+    function toast(message, kind = "info", ms = 3200) {
+      els.toast.textContent = message;
+      els.toast.dataset.kind = kind;
+      els.toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => els.toast.classList.remove("show"), ms);
+    }
+
+    function setStatus(kind, name, meta) {
+      els.statusDot.dataset.state = kind;
+      els.statusName.textContent = name;
+      if (meta !== undefined) els.statusMeta.textContent = meta;
+      els.fileBadge.dataset.state = kind === "idle" ? "idle" : kind;
+      els.fileBadge.textContent =
+        kind === "loading" ? "PARSING" : kind === "ready" ? "READY" : kind === "error" ? "ERROR" : "WAIT";
+    }
+
+    function phaseLabel(phase) {
+      if (!phase) return "准备核心";
+      return PHASE_LABEL[phase] || String(phase).toUpperCase();
+    }
+
+    function friendlyError(raw) {
+      if (/无法识别的图纸格式/.test(raw)) {
+        return "当前核心版本无法识别这张图纸。当前 dist 只解析 DWG（R2004 / R2010）与 .cads 字节，浏览器内的 DXF 解析尚未启用。";
+      }
+      if (/request_adapter|no suitable graphics adapter/i.test(raw)) {
+        return "浏览器找不到可用的 WebGPU / WebGL2 适配器，无法渲染这张图纸。";
+      }
+      return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
+    }
+
+    /* ============================================================
+       核心加载（仓库内 dist 优先，回退 CDN）
+       ============================================================ */
+
+    let libPromise = null;
+
+    function loadLib() {
+      if (libPromise) return libPromise;
+      libPromise = (async () => {
+        const failures = [];
+        for (const base of ENTRY_CANDIDATES) {
+          try {
+            const mod = await import(base + "index.js");
+            if (mod && typeof mod.mountCAD === "function") {
+              libEntry = base;
+              return mod;
+            }
+            failures.push(`${base} 缺少 mountCAD 导出`);
+          } catch (err) {
+            failures.push(`${base}${err && err.message ? `（${err.message}）` : ""}`);
+          }
+        }
+        throw new Error(failures.join("；"));
+      })();
+      // 预加载失败不抛出未处理异常；重置 promise，用户重试时可以重新拉取
+      libPromise.catch(() => {
+        libPromise = null;
+      });
+      return libPromise;
+    }
+
+    /* ============================================================
+       进度
+       ============================================================ */
+
+    function paintProgress(pct, label, hint) {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      els.progressBar.style.width = `${clamped}%`;
+      els.loadPct.textContent = String(clamped);
+      els.loadFill.style.width = `${clamped}%`;
+      if (label) {
+        els.loadPhase.textContent = label.toUpperCase();
+        els.phaseText.textContent = label;
+      }
+      if (hint) els.loadHint.textContent = hint;
+    }
+
+    function startProgressPolling() {
+      stopProgressPolling();
+      state.progressTimer = window.setInterval(() => {
+        const p = globalThis.__shiliuCadLoad;
+        if (!p) return;
+        const pct = Number(p.pct) || 0;
+        const workerHint = p.worker === false ? "worker 不可用 · 主线程解析" : "WASM 解析在本机完成";
+        paintProgress(pct, phaseLabel(p.phase), pct >= 100 ? "解析完成 · 正在渲染首帧" : workerHint);
+      }, 120);
+    }
+
+    function stopProgressPolling() {
+      if (state.progressTimer) {
+        clearInterval(state.progressTimer);
+        state.progressTimer = 0;
+      }
+    }
+
+    /* ============================================================
+       渲染阶段
+       ============================================================ */
+
+    function setStage(kind, payload = {}) {
+      state.stage = kind;
+      els.stage.dataset.stage = kind;
+      delete els.phaseText.dataset.kind;
+      els.stageEmpty.hidden = kind !== "idle" && kind !== "error";
+      els.stageLoad.hidden = kind !== "loading";
+      els.stage.classList.toggle("is-busy", kind === "loading");
+
+      if (kind === "idle") {
+        setStatus("idle", "等待图纸", "DWG / DXF");
+      } else if (kind === "loading") {
+        setStatus("loading", "正在解析图纸", state.file ? formatBytes(state.file.size) : "—");
+        els.progress.hidden = false;
+        els.phaseText.hidden = false;
+        els.stageLoad.hidden = false;
+      } else if (kind === "ready") {
+        const elapsed = payload.elapsed;
+        setStatus(
+          "ready",
+          state.file ? state.file.name : "已就绪",
+          elapsed != null ? `${elapsed.toFixed(1)} s` : "READY",
+        );
+        els.fileTime.textContent = elapsed != null ? `${elapsed.toFixed(1)} s` : "—";
+        els.fileBadge.dataset.state = "ready";
+        els.progress.hidden = true;
+        els.phaseText.textContent = "就绪 · 滚轮缩放 / 拖拽平移 / 双击适应";
+        els.stageLoad.hidden = true;
+      } else if (kind === "error") {
+        setStatus("error", payload.message || "解析失败", "ERROR");
+        els.fileBadge.dataset.state = "error";
+        els.progress.hidden = true;
+        els.phaseText.textContent = payload.message || "解析失败";
+        els.phaseText.hidden = false;
+        els.phaseText.dataset.kind = "error";
+        els.stageLoad.hidden = true;
+        els.stageEmpty.hidden = false;
+        els.statusName.textContent = "图纸解析失败";
+      }
+    }
+
+    /* ============================================================
+       文件选择与挂载
+       ============================================================ */
+
+    function showFile(file) {
+      els.fileCard.hidden = false;
+      els.fileName.textContent = file.name;
+      els.fileName.title = file.name;
+      els.fileSize.textContent = formatBytes(file.size);
+      els.fileTime.textContent = "—";
+      els.fileEngine.textContent = "WASM";
+      els.fileBadge.dataset.state = "loading";
+      els.fileBadge.textContent = "PARSING";
+    }
+
+    async function openFile(file) {
+      if (!file) return;
+      if (!/\.(dwg|dxf)$/i.test(file.name)) {
+        toast("只支持 .dwg / .dxf 图纸", "error");
+        return;
+      }
+      if (!file.size) {
+        toast("这个文件是空的", "error");
+        return;
+      }
+
+      let data;
+      try {
+        data = new Uint8Array(await file.arrayBuffer());
+      } catch (err) {
+        toast(`读取文件失败：${err.message}`, "error", 5000);
+        return;
+      }
+
+      state.file = { name: file.name, size: file.size, data };
+      els.fileInput.value = "";
+      showFile(state.file);
+      await mount();
+    }
+
+    async function mount() {
+      if (!state.file) return;
+
+      showFile(state.file);
+      setStage("loading");
+      paintProgress(0, "LOADING CORE", "WASM 解析在本机完成");
+
+      let lib;
+      try {
+        lib = await loadLib();
+      } catch (err) {
+        setStage("error", { message: "核心组件加载失败，请检查本地 dist/ 或网络" });
+        toast("无法加载 shiliu-cad-core 核心，请检查本地 dist 或网络", "error", 6000);
+        console.error(err);
+        return;
+      }
+
+      // 释放上一次挂载
+      if (state.handle && typeof state.handle.dispose === "function") {
+        try {
+          state.handle.dispose();
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      state.handle = null;
+
+      const startedAt = performance.now();
+      startProgressPolling();
+
+      // 一次挂载：灌入图纸字节、设主题，交给核心渲染。
+      // mount 的 auto 后端在 WebGPU 无适配器时会直接报错而不是自动回落，
+      // 所以这里再兜一层：WebGPU 不可用时用 WebGL2 重试。
+      const mountOnce = async (config) => {
+        els.cadHost.replaceChildren();
+        delete globalThis.__shiliuCad;
+        delete globalThis.__shiliuCadLoad;
+        delete globalThis.__shiliuCadError;
+        globalThis.__shiliuCadDWG = { name: state.file.name, data: state.file.data };
+        globalThis.__shiliuCadTheme = state.theme;
+        return lib.mountCAD(els.cadHost, {
+          base: DIST_BASE ? new URL(DIST_BASE, location.href).href : undefined,
+          config,
+          doc: { name: state.file.name, data: state.file.data },
+        });
+      };
+
+      try {
+        try {
+          state.handle = await mountOnce(undefined);
+        } catch (err) {
+          const msg = String(globalThis.__shiliuCadError || (err && err.message) || err);
+          if (/webgpu|request_adapter/i.test(msg) && /adapter/i.test(msg)) {
+            console.warn("[shiliu-cad] WebGPU 不可用，回退 WebGL2 重试");
+            paintProgress(0, "LOADING CORE", "WebGPU 不可用 · 回退 WebGL2");
+            state.handle = await mountOnce({ backend: "webgl2" });
+          } else {
+            throw err;
+          }
+        }
+        const elapsed = (performance.now() - startedAt) / 1000;
+        paintProgress(100, "完成", "WASM 解析在本机完成");
+        els.fileEngine.textContent = globalThis.__shiliuCadLoad?.worker === false ? "WASM · 主线程" : "WASM · GPU";
+        setStage("ready", { elapsed });
+        // 用核心自己报告的后端刷新引擎标签（auto 模式下 WebGPU 可能已回落 WebGL2）
+        try {
+          const backend = globalThis.__shiliuCad?.stats?.()?.backend;
+          if (backend) {
+            els.engineTag.textContent = `WASM · ${backend === "webgl2" ? "WebGL2" : "WebGPU"} · 16CAD`;
+          }
+        } catch (_) {
+          /* stats 是调试接口，读不到就保留初始标签 */
+        }
+        // 版本标签以实际加载的 manifest 为准（仓库内示例读的是本地 dist）
+        try {
+          const distBase = DIST_BASE
+            ? new URL(DIST_BASE, location.href).href
+            : new URL("dist/", libEntry).href;
+          const manifest = await lib.probe(distBase);
+          if (manifest && manifest.version) {
+            els.versionTag.textContent = `core ${manifest.version}`;
+          }
+        } catch (_) {
+          /* manifest 读不到就保留初始版本号 */
+        }
+        toast(`已打开 ${state.file.name}`);
+      } catch (err) {
+        const detail = globalThis.__shiliuCadError || (err && err.message) || String(err);
+        console.error("[shiliu-cad] mount failed:", err);
+        setStage("error", { message: `无法解析这张图纸：${friendlyError(detail)}` });
+      } finally {
+        stopProgressPolling();
+      }
+    }
+
+    /* ============================================================
+       事件
+       ============================================================ */
+
+    els.fileInput.addEventListener("change", () => {
+      const file = els.fileInput.files && els.fileInput.files[0];
+      if (file) openFile(file);
+    });
+
+    els.reopenBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      els.fileInput.click();
+    });
+
+    els.dropZone.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        els.fileInput.click();
+      }
+    });
+
+    els.themeBtn.addEventListener("click", toggleTheme);
+
+    // 拖拽到窗口任意位置
+    let dragDepth = 0;
+    const hasFiles = (ev) => Array.from(ev.dataTransfer?.types || []).includes("Files");
+
+    window.addEventListener("dragenter", (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      dragDepth += 1;
+      document.body.classList.add("dragging");
+    });
+
+    window.addEventListener("dragover", (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    });
+
+    window.addEventListener("dragleave", (ev) => {
+      if (!hasFiles(ev)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) document.body.classList.remove("dragging");
+    });
+
+    window.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      dragDepth = 0;
+      document.body.classList.remove("dragging");
+      const file = ev.dataTransfer?.files?.[0];
+      if (file) {
+        if (/\.(dwg|dxf)$/i.test(file.name)) openFile(file);
+        else toast("只支持 .dwg / .dxf 图纸", "error");
+      }
+    });
+
+    // ⌘O / Ctrl+O
+    window.addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "o") {
+        ev.preventDefault();
+        els.fileInput.click();
+      }
+    });
+
+    // 页面卸载时清理
+    window.addEventListener("pagehide", () => {
+      if (state.handle && typeof state.handle.dispose === "function") {
+        try {
+          state.handle.dispose();
+        } catch (_) {
+          /* ignore */
+        }
+      }
+    });
+
+    /* ============================================================
+       启动
+       ============================================================ */
+
+    applyTheme(state.theme);
+    els.openKbd.textContent = `${modKey}O`;
+    els.versionTag.textContent = `core ${VERSION}`;
+    // 启动时先给个中性标签，挂载成功后按核心报告的后端刷新
+
+    if (location.protocol === "file:") {
+      setStage("error", { message: "请用本地 HTTP 服务打开此页面（例如 python3 -m http.server）" });
+      toast("file:// 下 ES 模块无法加载，请用本地 HTTP 服务打开", "error", 8000);
+    }
+
+    // 提前拉取核心，缩短第一次打开图纸的等待
+    loadLib().catch((err) => {
+      console.warn("[shiliu-cad] 预加载失败：", err);
+      toast("核心组件预加载失败，仍可重试打开", "error", 5000);
+    });
+  </script>
+</body>
+</html>

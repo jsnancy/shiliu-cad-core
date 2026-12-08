@@ -49,10 +49,34 @@ function phaseErrorCode(message) {
   return "PARSE";
 }
 
+// 放大后按新的屏幕缩放重新展开：复用已解码的场景，只重跑
+// expand → texts → fills → chunks → pack，比重新解压 DWG 便宜一个数量级。
+async function doReexpand(msg) {
+  const scale = typeof msg.scale === "number" && msg.scale > 0 ? msg.scale : undefined;
+  try {
+    wasm.parse_dwg_expand(scale);
+    wasm.parse_dwg_texts();
+    wasm.parse_dwg_fills();
+    wasm.parse_dwg_chunks();
+    const { pack, meta } = wasm.parse_dwg_pack();
+    post({ type: "repack", pack: pack.buffer, meta, scale }, [pack.buffer]);
+  } catch (err) {
+    post({ type: "error", code: "REEXPAND", message: `重新展开失败：${(err && err.message) || err}` });
+  }
+}
+
 self.onmessage = async (event) => {
   const msg = event.data || {};
+  if (msg.type === "reexpand") {
+    await doReexpand(msg);
+    return;
+  }
   if (msg.type !== "parse") return;
   const { dwg, wasmUrl } = msg;
+  // 视口尺寸（设备像素）：首帧据此按「整图适配视口」算屏幕空间容差。
+  const vp = Array.isArray(msg.viewport) && msg.viewport.length >= 2 ? msg.viewport : null;
+  const vw = vp && typeof vp[0] === "number" && vp[0] > 0 ? vp[0] : undefined;
+  const vh = vp && typeof vp[1] === "number" && vp[1] > 0 ? vp[1] : undefined;
 
   try {
     await ensureWasm(wasmUrl);
@@ -73,10 +97,10 @@ self.onmessage = async (event) => {
     wasm.parse_dwg_begin(new Uint8Array(dwg));
     post({ type: "progress", phase: "decode", pct: PHASE_PCT.decode, ms: performance.now() - t });
 
-    // 2. 展开成段（与 native/主线程直读同一 ExpandOptions::default()）。
+    // 2. 展开成段：带视口缩放时按屏幕空间容差细分（放大后曲线才够细）。
     phase = "expand";
     t = performance.now();
-    wasm.parse_dwg_expand();
+    wasm.parse_dwg_expand(undefined, vw, vh);
     post({ type: "progress", phase: "expand", pct: PHASE_PCT.expand, ms: performance.now() - t });
 
     // 3. 文字层 / 4. 填充层

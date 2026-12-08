@@ -5,9 +5,9 @@
   "kernel": "cads-rs (Rust/WASM)",
   "loader": "mount.js",
   "wasm": "cads_web_bg.wasm",
-  "wasmSize": 3728864,
+  "wasmSize": 3734456,
   "glue": "cads_web.js",
-  "glueSize": 128793,
+  "glueSize": 129748,
   "worker": "parse-worker.js",
   "sample": "sample.dwg",
   "backend": "auto"

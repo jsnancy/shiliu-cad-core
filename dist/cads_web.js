@@ -128,6 +128,20 @@ export function load_pack(pack, meta) {
 }
 
 /**
+ * 整包上传（不按视口剔除）：相机移出首帧视野时用它补齐几何。
+ * @param {Uint8Array | number[]} pack
+ * @param {any} meta
+ */
+export function load_pack_full(pack, meta) {
+    const ptr0 = passArray8ToWasm0(pack, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.load_pack_full(ptr0, len0, meta);
+    if (ret[1]) {
+        throw takeFromExternrefTable0(ret[0]);
+    }
+}
+
+/**
  * 落一个测量点。`x,y` 是画布**设备像素**（与 pick 同口径，JS 端算好 mx/my 传入）：
  * 第一次落 A 点，第二次落 B 点并完成一条测量，第三次开始新的一条。
  * @param {number} x
@@ -218,11 +232,18 @@ export function parse_dwg_chunks() {
 }
 
 /**
- * Worker 第 2 步：展开成段（与 native/主线程直读同一 `ExpandOptions::default()`）。
+ * Worker 第 2 步：展开成段。
+ *
+ * 容差来源按优先级：`scale`（设备像素/世界单位，放大后重新展开时给）>
+ * `viewport`（`[宽, 高]` 像素，首帧按「整图适配视口」算缩放，最准确）>
+ * 缺省时退回「整图对角线 / 2000」的历史估计。
+ * @param {number | null} [scale]
+ * @param {number | null} [viewport_w]
+ * @param {number | null} [viewport_h]
  * @returns {any}
  */
-export function parse_dwg_expand() {
-    const ret = wasm.parse_dwg_expand();
+export function parse_dwg_expand(scale, viewport_w, viewport_h) {
+    const ret = wasm.parse_dwg_expand(!isLikeNone(scale), isLikeNone(scale) ? 0 : scale, !isLikeNone(viewport_w), isLikeNone(viewport_w) ? 0 : viewport_w, !isLikeNone(viewport_h), isLikeNone(viewport_h) ? 0 : viewport_h);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -2391,7 +2412,7 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 95, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true__32);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true__33);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -2458,8 +2479,8 @@ function wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bin
     wasm.wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true_(arg0, arg1, arg2);
 }
 
-function wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true__32(arg0, arg1, arg2) {
-    wasm.wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true__32(arg0, arg1, arg2);
+function wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true__33(arg0, arg1, arg2) {
+    wasm.wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue______true__33(arg0, arg1, arg2);
 }
 
 function wasm_bindgen_ebeed6771fa8826e___convert__closures_____invoke___wasm_bindgen_ebeed6771fa8826e___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_ebeed6771fa8826e___JsError___true_(arg0, arg1, arg2) {
