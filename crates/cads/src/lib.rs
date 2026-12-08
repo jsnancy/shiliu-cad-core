@@ -394,7 +394,32 @@ pub fn build_chunks(segments: &[Segment], bounds: Bounds, cells: usize) -> Vec<C
     build_chunks_ext(segments, &[], &[], bounds, cells)
 }
 
+/// 空的块包围盒（尚无内容）。
+const EMPTY_BOUNDS: Bounds = Bounds {
+    min_x: f32::INFINITY,
+    min_y: f32::INFINITY,
+    max_x: f32::NEG_INFINITY,
+    max_y: f32::NEG_INFINITY,
+};
+
+#[inline]
+fn empty_chunk() -> ChunkData {
+    ChunkData {
+        bounds: EMPTY_BOUNDS,
+        segments: Vec::new(),
+        texts: Vec::new(),
+        fills: Vec::new(),
+    }
+}
+
+/// 网格直址分块的上限边长：再大就退回哈希表，避免 `side²` 的块表本身失控。
+const GRID_SIDE_LIMIT: i32 = 256;
+
 /// 按 64×64 网格同时分配段与文本（同一格的数据同块），返回按 (y,x) 升序排列的块。
+///
+/// 常规 `cells=64` 时用 `cells²` 的网格直址：段中点只做一次除法 + 一次数组访存，
+/// 取代原先每段一次 `HashMap::entry`（大图 500 万次哈希）。越界单元仍走一个小
+/// 哈希表兜底；最终输出按 (y,x) 排序，与旧实现的块顺序逐位一致。
 pub fn build_chunks_ext(
     segments: &[Segment],
     texts: &[TextRecord],
@@ -409,28 +434,40 @@ pub fn build_chunks_ext(
     let w = bounds.width();
     let h = bounds.height();
     let cell = (w.max(h) / cells).max(f32::MIN_POSITIVE);
-    use std::collections::HashMap;
-    let empty_bounds = || Bounds {
-        min_x: f32::INFINITY,
-        min_y: f32::INFINITY,
-        max_x: f32::NEG_INFINITY,
-        max_y: f32::NEG_INFINITY,
+    let side = if cells as i32 <= GRID_SIDE_LIMIT {
+        cells as i32
+    } else {
+        0
     };
-    let mut chunks: HashMap<(i32, i32), ChunkData> = HashMap::new();
+    let mut grid: Vec<ChunkData> = if side > 0 {
+        (0..(side as usize) * (side as usize)).map(|_| empty_chunk()).collect()
+    } else {
+        Vec::new()
+    };
+    let mut spill: std::collections::HashMap<i64, ChunkData> = std::collections::HashMap::new();
     let cell_of = |x: f64, y: f64| -> (i32, i32) {
         let cx = ((x - bounds.min_x as f64) / cell as f64).floor() as i32;
         let cy = ((y - bounds.min_y as f64) / cell as f64).floor() as i32;
         (cx, cy)
     };
+    /// 取 (cx,cy) 对应的块；网格内直址，越界落 spill。
+    macro_rules! chunk_at {
+        ($cx:expr, $cy:expr) => {{
+            let (cx, cy) = ($cx, $cy);
+            if cx >= 0 && cy >= 0 && cx < side && cy < side {
+                &mut grid[(cy as usize) * (side as usize) + (cx as usize)]
+            } else {
+                spill
+                    .entry(((cy as i64) << 32) | (cx as u32 as i64))
+                    .or_insert_with(empty_chunk)
+            }
+        }};
+    }
     for s in segments {
         let mx = (s.x0 as f64 + s.x1 as f64) * 0.5;
         let my = (s.y0 as f64 + s.y1 as f64) * 0.5;
-        let chunk = chunks.entry(cell_of(mx, my)).or_insert_with(|| ChunkData {
-            bounds: empty_bounds(),
-            segments: Vec::new(),
-            texts: Vec::new(),
-            fills: Vec::new(),
-        });
+        let (cx, cy) = cell_of(mx, my);
+        let chunk = chunk_at!(cx, cy);
         chunk.bounds.min_x = chunk.bounds.min_x.min(s.x0).min(s.x1);
         chunk.bounds.min_y = chunk.bounds.min_y.min(s.y0).min(s.y1);
         chunk.bounds.max_x = chunk.bounds.max_x.max(s.x0).max(s.x1);
@@ -438,14 +475,8 @@ pub fn build_chunks_ext(
         chunk.segments.push(*s);
     }
     for t in texts {
-        let chunk = chunks
-            .entry(cell_of(t.x as f64, t.y as f64))
-            .or_insert_with(|| ChunkData {
-                bounds: empty_bounds(),
-                segments: Vec::new(),
-                texts: Vec::new(),
-                fills: Vec::new(),
-            });
+        let (cx, cy) = cell_of(t.x as f64, t.y as f64);
+        let chunk = chunk_at!(cx, cy);
         chunk.bounds.min_x = chunk.bounds.min_x.min(t.x);
         chunk.bounds.min_y = chunk.bounds.min_y.min(t.y);
         chunk.bounds.max_x = chunk.bounds.max_x.max(t.x);
@@ -470,69 +501,116 @@ pub fn build_chunks_ext(
         }
         let cx = ((min_x as f64 + max_x as f64) * 0.5) as f64;
         let cy = ((min_y as f64 + max_y as f64) * 0.5) as f64;
-        let chunk = chunks
-            .entry(cell_of(cx, cy))
-            .or_insert_with(|| ChunkData {
-                bounds: empty_bounds(),
-                segments: Vec::new(),
-                texts: Vec::new(),
-                fills: Vec::new(),
-            });
+        let (cx, cy) = cell_of(cx, cy);
+        let chunk = chunk_at!(cx, cy);
         chunk.bounds.min_x = chunk.bounds.min_x.min(min_x);
         chunk.bounds.min_y = chunk.bounds.min_y.min(min_y);
         chunk.bounds.max_x = chunk.bounds.max_x.max(max_x);
         chunk.bounds.max_y = chunk.bounds.max_y.max(max_y);
         chunk.fills.push(f.clone());
     }
-    let mut keys: Vec<(i32, i32)> = chunks.keys().copied().collect();
-    keys.sort_by_key(|&(x, y)| (y, x));
-    keys.into_iter().map(|k| chunks.remove(&k).unwrap()).collect()
+    let non_empty = |c: &ChunkData| {
+        !c.segments.is_empty() || !c.texts.is_empty() || !c.fills.is_empty()
+    };
+    let mut items: Vec<(i32, i32, ChunkData)> = Vec::new();
+    if side > 0 {
+        for cy in 0..side {
+            for cx in 0..side {
+                let index = (cy as usize) * (side as usize) + (cx as usize);
+                if non_empty(&grid[index]) {
+                    items.push((cy, cx, std::mem::replace(&mut grid[index], empty_chunk())));
+                }
+            }
+        }
+    }
+    for (key, chunk) in spill {
+        if non_empty(&chunk) {
+            items.push(((key >> 32) as i32, key as i32, chunk));
+        }
+    }
+    items.sort_by_key(|(y, x, _)| (*y, *x));
+    items.into_iter().map(|(_, _, chunk)| chunk).collect()
 }
 
-/// 2%–98% 分位核心窗口（含 90% 端点的最窄区间），与外部导出的 core bbox 算法一致。
-/// 2%–98% 分位核心窗口（含 90% 端点的最窄区间），与外部导出的 core bbox 算法一致。
-/// 取切片而不是 Vec：x/y 复用同一块 2N 缓冲，避免各分配一份。
-fn core_window_mut(values: &mut [f32]) -> (f32, f32) {
-    if values.is_empty() {
-        return (0.0, 0.0);
-    }
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = values.len();
-    let want = if n >= 10 { n * 9 / 10 } else { n };
-    let mut best = (0.0, 0.0);
+/// 核心窗口直方图的桶数。桶宽 = 轴跨度 / 65536；D 图（x 跨度 48 万）约 7.4 世界单位，
+/// 在 1440px 视口下不到 0.05 像素，远低于任何可察觉的取景差异。
+const CORE_BINS: usize = 1 << 16;
+
+/// 把一个坐标映射到 `[0, CORE_BINS)` 的桶号。
+///
+/// `bounds` 已知覆盖全部端点，因此负值只会出现在浮点边界上；`as usize` 对负值饱和到 0，
+/// 尾部用 `min` 夹紧，两者合起来保证桶号合法。
+#[inline]
+fn core_bin(value: f32, min: f64, width: f64) -> usize {
+    let slot = ((f64::from(value) - min) / width) as usize;
+    slot.min(CORE_BINS - 1)
+}
+
+/// 在直方图上找「含 90% 端点的最窄窗口」，返回窗口左右边界的世界坐标。
+///
+/// 双指针滑窗：`hi` 只增不减，因此整体是 O(CORE_BINS)。窗口边界取桶边界，
+/// 相对精确算法的外扩量不超过一个桶宽。
+fn hist_window(hist: &[u32], min: f64, width: f64, want: usize) -> (f32, f32) {
+    let mut best = (0.0f32, 0.0f32);
     let mut best_span = f64::INFINITY;
-    for i in 0..=(n - want) {
-        let span = values[i + want - 1] as f64 - values[i] as f64;
+    let mut hi = 0usize;
+    let mut acc = 0usize;
+    for lo in 0..hist.len() {
+        while hi < hist.len() && acc < want {
+            acc += hist[hi] as usize;
+            hi += 1;
+        }
+        if acc < want {
+            break;
+        }
+        let low = min + lo as f64 * width;
+        let high = min + hi as f64 * width;
+        let span = high - low;
         if span < best_span {
             best_span = span;
-            best = (values[i], values[i + want - 1]);
+            best = (low as f32, high as f32);
         }
+        acc -= hist[lo] as usize;
     }
     best
 }
 
-fn scene_core(chunks: &[ChunkData]) -> (f32, f32, f32, f32) {
+/// 2%–98% 分位核心窗口（含 90% 端点的最窄区间）。
+///
+/// 旧实现把 x、y 各 6.9M 个坐标值编码成整数全排序再滑窗，D 图要 ~370ms。
+/// 这里改成一次桶计数 + 双指针：不排序、不分配 2N 缓冲，单次遍历完成，
+/// 代价是窗口边界落在桶边界上（误差 < 一个桶宽，见 [`CORE_BINS`]）。
+fn scene_core(chunks: &[ChunkData], bounds: Bounds) -> (f32, f32, f32, f32) {
     let total: usize = chunks.iter().map(|c| c.segments.len() * 2).sum();
     if total == 0 {
         return (0.0, 0.0, 0.0, 0.0);
     }
-    // 一块 2N 缓冲，x 与 y 各用一遍（两次 40MB 改成一次 40MB，峰值少一半）。
-    let mut buf: Vec<f32> = Vec::with_capacity(total);
+    let min_x = f64::from(bounds.min_x);
+    let min_y = f64::from(bounds.min_y);
+    let width_x = (f64::from(bounds.max_x) - min_x) / CORE_BINS as f64;
+    let width_y = (f64::from(bounds.max_y) - min_y) / CORE_BINS as f64;
+    let mut hist_x = vec![0u32; CORE_BINS];
+    let mut hist_y = vec![0u32; CORE_BINS];
     for c in chunks {
         for s in &c.segments {
-            buf.push(s.x0);
-            buf.push(s.x1);
+            hist_x[core_bin(s.x0, min_x, width_x)] += 1;
+            hist_x[core_bin(s.x1, min_x, width_x)] += 1;
+            hist_y[core_bin(s.y0, min_y, width_y)] += 1;
+            hist_y[core_bin(s.y1, min_y, width_y)] += 1;
         }
     }
-    let (x0, x1) = core_window_mut(&mut buf);
-    buf.clear();
-    for c in chunks {
-        for s in &c.segments {
-            buf.push(s.y0);
-            buf.push(s.y1);
-        }
-    }
-    let (y0, y1) = core_window_mut(&mut buf);
+    let want = if total >= 10 { total * 9 / 10 } else { total };
+    // 轴跨度为 0（全部端点重合）时直方图没有意义，直接返回该轴的全范围（宽度为 0）。
+    let (x0, x1) = if width_x > 0.0 {
+        hist_window(&hist_x, min_x, width_x, want)
+    } else {
+        (bounds.min_x, bounds.max_x)
+    };
+    let (y0, y1) = if width_y > 0.0 {
+        hist_window(&hist_y, min_y, width_y, want)
+    } else {
+        (bounds.min_y, bounds.max_y)
+    };
     (x0, y0, x1, y1)
 }
 
@@ -542,7 +620,7 @@ fn scene_core(chunks: &[ChunkData]) -> (f32, f32, f32, f32) {
 /// 与 `.cads` 路径必须逐位一致，否则同一张图两条路径的初始视角会不同。
 pub fn header_for(chunks: &[ChunkData], bounds: Bounds) -> Header {
     let cell = (bounds.width().max(bounds.height()) / GRID_CELLS as f32).max(f32::MIN_POSITIVE);
-    let (core_min_x, core_min_y, core_max_x, core_max_y) = scene_core(chunks);
+    let (core_min_x, core_min_y, core_max_x, core_max_y) = scene_core(chunks, bounds);
     Header {
         version: 3,
         flags: 0,
